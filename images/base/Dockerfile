@@ -134,8 +134,8 @@ RUN curl -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/
 # resolves to this one, unless an entry in ~/.local/bin, which leads PATH, shadows it. apt's scripts keep
 # their absolute /usr/bin/python3 shebangs and stay on 3.14.
 ARG PYTHON_VERSION=3.15.2
-ARG PYTHON_BUILD=20261123
-ARG PYTHON_SHA256=18c56e105ba7713602536f49976c69d14d73cea7d32cfe2cb68eb8a79568de47
+ARG PYTHON_BUILD=20261124
+ARG PYTHON_SHA256=d94bcba1ca1c63f591fa63109c3eeaacc76ee6796844ac7bdf2ae10715646f05
 RUN curl -fsSL "https://github.com/astral-sh/python-build-standalone/releases/download/${PYTHON_BUILD}/cpython-${PYTHON_VERSION}%2B${PYTHON_BUILD}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz" \
         -o /tmp/python.tar.gz \
     && echo "${PYTHON_SHA256}  /tmp/python.tar.gz" | sha256sum -c - \
