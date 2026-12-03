@@ -72,16 +72,39 @@ the lane stops and reports, opens no PR, and the renewal goes to [Fallback](#fal
 - A CVE-2026-78661 entry is renewed only when the evidence's Binaries section shows the parser
   symbols (`html.Parse`, `html.(*parser)`, `html.fosterParent`) absent for that entry's path.
   Otherwise the lane stops and escalates.
+- A bundled-package entry (the kind admitted under [Adding an exception](#adding-an-exception)) is
+  renewed only when both conditions below hold at the renewal; when either fails, or any read
+  either needs fails or cannot be parsed, the lane stops and escalates, as it does for the
+  CVE-2026-78661 condition. Condition one: the admission check still holds, with `NODE_VERSION`
+  and `NPM_VERSION` read from `images/node/Dockerfile` at the renewal's base (the evidence's Pins
+  section carries neither). Condition two: the fixed-version comparison is made again. Each
+  entry's id, with the fixed version the evidence's findings report for that path, is compared
+  against the declared range re-read from the registry document at the pinned `NPM_VERSION`; an id
+  with a fixed version inside that range passes only when its statement at the renewal's base
+  cites a recorded maintainer decline and names the npm version that decline was recorded for,
+  and that version equals the pinned `NPM_VERSION`. A decline recorded for another npm version
+  does not carry over: a fresh decline must be recorded in an approved spec for a task that
+  re-admits the entry, so the renewal lane stops and escalates.
 - The lane also updates the Current entries header paragraph of `.trivyignore.yaml` (run id, base
   commit, Trivy and DB versions, pins, expiry) and the expiry date line in `docs/roadmap.md`.
 
 ## Adding an exception
 
-An exception is an entry for a finding upstream has not fixed. It is an ordinary lane that runs
+An exception is an entry for a finding in one of two cases. Prong one: no release of the tool
+fixes the finding (the pin is the latest release, which the latest-release check below stands in
+for), and, for a package bundled in the pinned npm release, no version inside that release's
+declared range fixes it either. Prong two, for a package bundled in the pinned npm release only:
+the pin passes the admission check below, a version inside the declared range fixes the finding,
+and a maintainer declined that in-place swap in a decision recorded in the task's approved spec
+(the gated rule below). For a binary in the script's table it is an ordinary lane that runs
 [`tools/trivy-except.sh`](../tools/trivy-except.sh), which writes the entry from a failing `main`
 build run; a maintainer posts [`docs/trivy-exception-spec.md`](trivy-exception-spec.md), filled in,
-as the task's spec comment, so the lane needs no spec drafting. Any change to image contents still
-goes through the normal spec flow. A renewal never adds an id or a path (see The rules).
+as the task's spec comment, so the lane needs no spec drafting. A bundled-package entry is written
+by hand from a drafted spec instead. Such a spec names `NODE_VERSION`, `NPM_VERSION`, the
+package's declared range at that npm version and the shared `expired_at` it was drafted on, which
+the drift stop and the range stop below compare against; its base commit is the one its spec
+marker names. Any change to image contents still goes through the normal spec flow. A renewal
+never adds an id or a path (see The rules).
 
 - **The trigger and the input.** A new finding usually first appears as a `trivy-daily.yml` issue.
   The input is the run id of a failing `build.yml` run on `main` (a push, schedule or dispatch
@@ -117,7 +140,8 @@ goes through the normal spec flow. A renewal never adds an id or a path (see The
   the same PR, written by hand under this section's rules (the script refuses the PR's own
   pull-request run), with that PR build run's id in the PR description.
 - **When an entry is allowed.** Only for a pinned upstream release binary whose pin is the latest
-  upstream release (the release `bump-binaries.sh` resolves for that tool). That check stands in
+  upstream release (the release `bump-binaries.sh` resolves for that tool), or for a package
+  bundled in the pinned npm release, under the bullets below. For a binary, that check stands in
   for "no release with the fix exists", checked against the pin rather than asserted. A pin behind
   the latest release is not an exception case: re-pinning is its own task. A bump PR to the latest
   release whose own build is red is not covered by this route either (main's pin is behind); the
@@ -125,13 +149,70 @@ goes through the normal spec flow. A renewal never adds an id or a path (see The
   the tool (for node and npm, the line it resolves them on), so a binary `bump-binaries.sh` does
   not resolve (claude, the Python tools from `uv.lock`, or anything else outside its tool list) is
   not admitted by this procedure, by script or by hand; it is its own task.
+- **A second admitted kind: a package bundled in the pinned npm release.** Limited to npm: a
+  package bundled inside the pinned npm release, whose entry's `paths` name exactly one in-image
+  path of the form `usr/local/lib/node_modules/npm/node_modules/PKG/package.json` (never a
+  directory, a glob, another tool's tree or npm as a whole). A package bundled in any other tool's
+  release (node's own tarball, the Python interpreter, any other resolved tool) is not admitted;
+  admitting one is its own reviewed rule change. A package the image installs itself, an apt
+  package and the Python tools stay outside the procedure.
+- **The admission check for a bundled package,** in two parts, both at the lane's base, with
+  "latest" read as this section already defines it for node and npm (the line `bump-binaries.sh`
+  resolves them on). `NODE_VERSION` in `images/node/Dockerfile` equals the release `resolve_node`
+  resolves, read the way it reads it: from `https://nodejs.org/dist/index.json`, the newest
+  release whose `lts` is not false, on the highest major that has such a release. `NPM_VERSION`
+  equals the newest npm release that accepts that `NODE_VERSION`, read the way `resolve_npm` reads
+  it: the registry document `https://registry.npmjs.org/npm`, the newest version with no `-` in
+  it whose `engines.node` accepts `NODE_VERSION`. Both are read by hand, never by running
+  `bump-binaries.sh`, which pushes a branch and opens a PR. A read that fails or cannot be parsed
+  (a refused or unreachable source, invalid JSON, an `engines.node` range that cannot be
+  evaluated) fails the check: the lane stops and reports, and opens no PR. A node pin behind that
+  release fails the check: re-pinning is its own task, as for a binary. For a bundled package this
+  check stands in for "no npm release bundling a fixed version exists", as the binary check stands
+  in for "no release with the fix exists". A fixed version inside the pinned release's declared
+  range is a separate case, handled only by the gated rule below.
+- **The admission record.** The lane records the pinned release's declared range for the package
+  (`.versions` at the pin, `dependencies.PKG`, in the same registry document), the bundled version
+  Trivy reports, and, for each id, the fixed versions the failing run's flavour group reports. The
+  record shows the vulnerable copy is the one the release itself declares and which ids have a fix
+  inside that range; it is not a proof that no fixed version can ship, which the latest-release
+  check stands in for. The bundled version Trivy reports must satisfy the recorded declared range,
+  and the range must be the one the spec names; otherwise the lane stops and reports, and opens
+  no PR.
+- **The gated rule for an in-range fix.** When an id's reported fixed versions include one inside
+  the pinned release's declared range, its entry is admitted only when the task's spec records a
+  maintainer's decision declining the in-place swap for that id, and the entry's statement cites
+  that record and names the npm version it was recorded for. Otherwise the lane stops and reports,
+  opens no PR, and the swap is its own task.
+- **The path.** It is the in-image path Trivy reports as the package's `PkgPath` (the local-mode
+  listing `trivy-diff.sh` prints shows it; the push-mode log's table may not).
+  `.trivyignore.yaml` is shared by every flavour, so the entry applies wherever that path exists
+  (today only the node image carries npm).
+- **The statement for a bundled-package entry,** word for word (package, versions and range
+  adapted for another package): `HIGH in tar 7.5.22 bundled in upstream npm 12.2.3, the newest npm
+  release that accepts the NODE_VERSION pin, which declares tar ^7.5.22; no tar inside that range
+  fixes this id (it is fixed only in tar 8), and that release bundles no fixed tar
+  (npm/cli#10404).` For an id admitted under the gated rule on a recorded decline (CVE-2026-140242,
+  #762): `HIGH in tar 7.5.22 bundled in upstream npm 12.2.3, the newest npm release that accepts
+  the NODE_VERSION pin, which declares tar ^7.5.22; tar 7.5.24, inside that range, fixes this id,
+  but the maintainer declined swapping npm 12.2.3's bundled tar to 7.5.24 in a decision recorded in
+  #762's approved spec, so this entry is a choice, not a missing fix.` No reachability claim, as
+  the *Reachability* bullet below says.
+- **The removal trigger for npm's tar.** When a bump PR moves `NPM_VERSION` to a release whose
+  declared tar range admits no version below 8.0.5 (the lowest tar with every known advisory
+  fixed, per npm/cli#10404), that PR removes the 19 tar entries, under the README's existing bump
+  step that deletes an entry the scan no longer needs. The removal is by hand, since
+  `bump-binaries.sh` leaves `.trivyignore.yaml` to human review. The renewal rule that removes an
+  entry whose id and path no longer appear in the evidence's findings is the backstop.
 - **Apt packages are not admitted.** The gate runs Trivy with `--ignore-unfixed`, so an apt finding
   with no fixed build never fails it; one that does fail has a fixed version, which the image
   build's `apt-get upgrade` installs once the archive ships it to the pinned series. A fixed
   version the archive does not ship to that series is filed as its own task, since an entry for a
   package (not a path) is something the header rules, the threat model and the renewal rules do not
   allow today.
-- **What the entry must be.** One id; `paths` scoped to the one binary, listing each in-image path
+- **What the entry must be.** For a bundled npm package: one id, one literal path of the form
+  `usr/local/lib/node_modules/npm/node_modules/PKG/package.json`, the statement given in the
+  bundled-package statement bullet, and the shared `expired_at`. For a binary: one id; `paths` scoped to the one binary, listing each in-image path
   that binary has. Only gh has two: its binary is at `usr/local/bin/gh` in the base, tofu and node
   flavours and at `usr/local/libexec/gh-real` in the dev-App flavours (where `usr/local/bin/gh` is
   a wrapper script), as the retired gh entries listed. uv and uvx are two separate binaries, each
@@ -165,6 +246,18 @@ goes through the normal spec flow. A renewal never adds an id or a path (see The
   `head_branch` is `main` and its head commit and the printed main-ref commit are on `main`; its
   *Build, test, push and attest* job failed; the CVE row sits under the target line in the
   flavour's group of that job's log; and the pin equals the tool's latest upstream release.
+  For a bundled-package entry the code owner makes five checks instead: the node and npm pins
+  checked against nodejs.org's index and the registry document as in the admission check; the
+  run's node-flavour group carrying each excepted id against the package at its bundled version;
+  the fixed-version comparison, from that same group: each id's reported fixed versions checked
+  against the declared range, and any id with a fix inside the range admitted only under the gated
+  rule (for #762: no id other than CVE-2026-140242 lists a fix inside `^7.5.22`, and that id's
+  fixed versions include 7.5.24); the PR's own build listing no longer showing any excepted id (an
+  entry whose path is not the `PkgPath` Trivy reports leaves its row in that listing); and a
+  breadth check beside the listing check, since a broader path would clear the listing just as
+  well: each entry's `paths` holds exactly one literal path of the form
+  `usr/local/lib/node_modules/npm/node_modules/PKG/package.json`, with no `*`, `?`, `[` or `{` in
+  it and no second path.
 - **An exception PR changes nothing else.** Removing a package, re-pinning a tool, or editing or
   removing another entry is its own task. A renewal still never adds an id or a path.
 - **The script,** `tools/trivy-except.sh [--dry-run] RUN_ID FLAVOUR CVE PATH`:
@@ -174,7 +267,11 @@ goes through the normal spec flow. A renewal never adds an id or a path (see The
   `--allow-escape-sequences` for the log, because `gh` refuses a log holding terminal escapes).
   Ids other than CVE ids (GHSA or GO ids) and binaries outside its table (gh, yq, uv, uvx, tofu and
   tflint) are written by hand under the same rules, with the same checks shown in the PR
-  description. The suite is `tools/tests/trivy-except-test.sh`.
+  description. So are the bundled-package entries: `tools/trivy-except.sh` has no table row for
+  them. Their hand route has its own drift stop: the lane stops and reports, with no PR, when at
+  its base `NODE_VERSION` or `NPM_VERSION` differs from its spec's, or the shared `expired_at`
+  differs from its spec's, as the script route stops when the main-ref commit differs from its
+  spec's base. The suite is `tools/tests/trivy-except-test.sh`.
 - **The spec template,** [`docs/trivy-exception-spec.md`](trivy-exception-spec.md): a maintainer
   posts it, filled in, as the task's spec comment and reacts.
 
