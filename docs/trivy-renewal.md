@@ -23,13 +23,34 @@ fails when there are any. It runs on pull requests and on scheduled and dispatch
 It is **not** a required check and must not be added to the `main-required-checks` ruleset. It is a
 separate workflow so that its red run never changes a `build.yml` run's conclusion.
 
-`trivy-daily.yml` is the earlier warning for a new finding. Every day it scans the newest published
-image of each flavor (library packages only, with `.trivyignore.yaml` and the build gate's severity
-settings) and opens one issue per vulnerability id, titled `Trivy daily scan: <id> in the published
-images`, or comments on the open one when its findings change. The issue carries what an exception
-needs: image, path, package, installed and fixed versions, the pinned version and whether upstream
-has a newer release. It is **not** a required check and must not be added to the
+`trivy-daily.yml` is the earlier warning for a new finding, and it also finds entries that are no
+longer needed. It does four things, and it is **not** a required check and must not be added to the
 `main-required-checks` ruleset.
+
+- **The no-ignore scan.** Every day it scans the newest published image of each flavor twice. The
+  first scan (library packages only, with `.trivyignore.yaml` and the build gate's severity
+  settings) opens one issue per vulnerability id, titled `Trivy daily scan: <id> in the published
+  images`, or comments on the open one when its findings change. The issue carries what an
+  exception needs: image, path, package, installed and fixed versions, the pinned version and
+  whether upstream has a newer release. The second scan uses no ignore file and the build gate's
+  flags (HIGH and CRITICAL, unfixed findings ignored, every package type), so an entry for a
+  finding that is not a library package is judged too. An entry is stale when no finding in any
+  flavour has its id and one of its paths as a Target or PkgPath. An entry it cannot judge (a
+  glob in its paths, or missing or malformed `paths`) is skipped and counted, never reported.
+- **Stale-exception issues.** It opens one issue per stale entry, titled `Trivy daily scan: stale
+  exception <id> (<key>)`, where the key is a hash of the entry's id and paths, so the title pins
+  the entry. An open one is left as it is. When the entry is no longer stale, the job closes the
+  issue with a comment. It also uploads the stale list as the `trivy-stale` artifact (14 days).
+- **Closing its own per-CVE issues.** It closes an open per-CVE issue it authored (bot author, exact
+  title) when its id is no longer among the findings, with a comment and the reason completed. An
+  issue by another author, or with a title that only shares the prefix, is never touched.
+- **The weekly removal leg.** The weekly bump (`bump-binaries.yml`) reads the `trivy-stale` artifact
+  of the newest scheduled `main` run of the daily job whose head commit is an ancestor of (or is)
+  the bump's commit, and deletes those entries from `.trivyignore.yaml` as its own commit on the
+  weekly branch, named in the PR body. The leg only deletes whole entries: `trivy-prune.sh check`
+  refuses any other change, and the PR's differential Trivy gate is the backstop, since a wrongly
+  removed entry's finding shows as `added` and turns the PR red. An entry leaves only when that PR
+  merges with the code owner's approval; reverting the removal commit keeps the entries.
 
 ## Which run qualifies
 
@@ -66,7 +87,8 @@ the lane stops and reports, opens no PR, and the renewal goes to [Fallback](#fal
 
 - The Pins section equals the `ARG` values at the lane's base.
 - Never add an id or a path. An entry whose id and path no longer appear in the evidence's findings
-  is removed.
+  is removed. The normal way an entry leaves is the weekly bump's removal leg (see Early warning);
+  this rule is the backstop at a renewal.
 - Every remaining entry gets one shared `expired_at`, at most 30 days after the renewal date, and a
   refreshed statement.
 - A CVE-2026-78661 entry is renewed only when the evidence's Binaries section shows the parser
@@ -85,8 +107,6 @@ the lane stops and reports, opens no PR, and the renewal goes to [Fallback](#fal
   and that version equals the pinned `NPM_VERSION`. A decline recorded for another npm version
   does not carry over: a fresh decline must be recorded in an approved spec for a task that
   re-admits the entry, so the renewal lane stops and escalates.
-- The lane also updates the Current entries header paragraph of `.trivyignore.yaml` (run id, base
-  commit, Trivy and DB versions, pins, expiry) and the expiry date line in `docs/roadmap.md`.
 
 ## Adding an exception
 
@@ -199,11 +219,11 @@ never adds an id or a path (see The rules).
   #762's approved spec, so this entry is a choice, not a missing fix.` No reachability claim, as
   the *Reachability* bullet below says.
 - **The removal trigger for npm's tar.** When a bump PR moves `NPM_VERSION` to a release whose
-  declared tar range admits no version below 8.0.5 (the lowest tar with every known advisory
-  fixed, per npm/cli#10404), that PR removes the 19 tar entries, under the README's existing bump
-  step that deletes an entry the scan no longer needs. The removal is by hand, since
-  `bump-binaries.sh` leaves `.trivyignore.yaml` to human review. The renewal rule that removes an
-  entry whose id and path no longer appear in the evidence's findings is the backstop.
+  declared tar range admits no version below 8.0.5 (the lowest tar with every advisory known when
+  npm/cli#10404 was filed fixed; a later advisory against tar 8 is not covered by that figure),
+  each tar entry is removed by the removal leg in a weekly bump after the daily job reports that
+  entry stale (a published node image no longer reports its id at its path). The shared expiry is
+  the backstop, whose renewal removes an entry no longer in the evidence's findings.
 - **Apt packages are not admitted.** The gate runs Trivy with `--ignore-unfixed`, so an apt finding
   with no fixed build never fails it; one that does fail has a fixed version, which the image
   build's `apt-get upgrade` installs once the archive ships it to the pinned series. A fixed
@@ -229,13 +249,8 @@ never adds an id or a path (see The rules).
 - **Reachability.** A new entry's statement makes no reachability claim. The only reachability
   evidence the repo produces is the Binaries section of the `trivy-evidence` artifact and of
   Procedure A results, which covers a fixed set of paths and symbols; extending it is its own task.
-- **The lines that change with an entry, by hand, in the same PR.** The `.trivyignore.yaml`
-  header's Current entries paragraph: the per-tool lines saying which ids each tool carries, the
-  sentence naming what kind of CVE every entry is when the new entry is of another kind, and a
-  source line in the style of the existing CVE-2026-97054 one naming the entry's run id and the
-  tool's pin, with no PR number, since the entry does not come from the no-ignore scan the
-  paragraph opens with (the "Pins at the scan" list is left as that scan's pins); and the
-  `docs/roadmap.md` expiry line that names which tools carry exceptions. Everything the script
+- **The lines that change with an entry.** Only the `.trivyignore.yaml` entry itself: the header and
+  the roadmap name no entry. Everything the script
   prints after the entry (the run id, event, head commit, job, and the main ref with its resolved
   commit) goes in the PR description, as a renewal cites its run.
 - **What the script's checks are worth.** The script runs in the lane's own container, which

@@ -22,9 +22,7 @@ exception".
 
 ### Files touched
 
-- `.trivyignore.yaml`: the new entry, and the header lines the section names (the Current entries
-  paragraph, with a source line naming run RUN_ID and the tool's pin, no PR number).
-- `docs/roadmap.md`: the expiry line, only when its tool list changes.
+- `.trivyignore.yaml`: the new entry.
 
 Steps for the lane:
 
@@ -37,7 +35,7 @@ Steps for the lane:
 ### Done when
 
 - Each printed entry (one per affected path) is the one added to `.trivyignore.yaml`, and nothing
-  else in the file changed except its header lines.
+  else changed.
 - Everything each run prints after its entry (run id, event, head commit, job, main ref and its
   resolved commit) is in the PR description.
 - The build check on the PR is CI's to report. A later flavour group for the same CVE shows in

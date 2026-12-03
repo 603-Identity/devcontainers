@@ -52,11 +52,12 @@ The next piece of work is set by the open milestone on this repo, since
 `planning.kind: github_milestones`. With no open milestone, run
 `/way-of-working:plan-sprint` to triage the open issues into one.
 
-Two dates are fixed:
-- The `.trivyignore.yaml` exceptions (betterleaks, tofu, tflint, yq, and npm's bundled tar) expire on 2026-12-17.
-  Renew or retire them before then; each renewal extends at most 30 days. How: `docs/trivy-renewal.md`.
+One date is fixed:
 - GitHub's `ubuntu-latest` moves to 26.04 between 2026-10-19 and 2026-11-19. Until then CI
   runners (24.04) and the images (26.04) differ.
+
+Every `.trivyignore.yaml` entry expires at most 30 days out, `trivy-expiry.yml` warns ten days ahead,
+and the daily job and the weekly bump retire stale entries. How: `docs/trivy-renewal.md`.
 
 ## Planning and backlog
 

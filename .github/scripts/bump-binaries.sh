@@ -12,12 +12,24 @@
 # npm, betterleaks, python, on one working tree; each leg that finds a newer version rewrites its
 # Dockerfile's ARG lines and commits them as its own commit on one branch, bump/weekly-<YYYYMMDD> (the
 # run's UTC date). The run then pushes that branch once and opens one PR whose body records each
-# moved tool, and leaves everything else -- the surrounding comments, consumer CI pins,
-# .trivyignore.yaml -- for the human review the PR goes through. node runs before npm, and npm reads
+# moved tool, and leaves everything else -- the surrounding comments, consumer CI pins -- for the
+# human review the PR goes through. node runs before npm, and npm reads
 # the node pin from the working tree, so when node moved the pin in this run, npm resolves against the
 # new pin. A leg that fails (a word from a fixed vocabulary names its step) leaves its Dockerfile as the
 # last commit had it and does not stop the others; the PR body names it, and the run exits 1 after the
-# PR is opened. A run in which nothing moved cuts no branch and opens nothing.
+# PR is opened. A run in which nothing moved and nothing was removed cuts no branch and opens nothing.
+#
+# A final leg, `trivyignore`, runs after the nine tool legs and is selectable by name like them. It reads
+# the stale list the daily Trivy job produced (TRIVY_STALE_FILE, fetched by trivy-stale-fetch.sh, never
+# trusted: trivy-prune.sh validates every line) and deletes the listed whole entries from
+# .trivyignore.yaml as its own last commit, build(trivy): remove stale .trivyignore.yaml entries. It
+# only deletes: trivy-prune.sh `apply` makes the result, `check` proves it is a pure deletion of whole
+# entries, and the staged change must be exactly that one path with zero added lines. With
+# TRIVY_STALE_FILE unset, an empty file or no matching entry it changes nothing; with a file that does
+# not exist it changes nothing and the job summary gets one fixed warning. A leg that removed an entry
+# counts as moved for the branch, the supersede listing and the PR, so a run where only this leg moved
+# still opens the PR; the PR body lists each removed entry. The PR's differential Trivy gate is the
+# safety net: a removed entry whose finding is still present goes red.
 #
 # A bump/<tool>-<version> branch on origin (python: bump/python-<version>-<build>) declines that
 # version, whatever the state of any PR on it, e.g. after a human closed a PR unmerged or pushed such a
@@ -65,21 +77,24 @@
 # Every resolver sets CHECKSUM_URL, the URL its checksum was actually read from, next to
 # RELEASE_URL; the bump PR body cites both (#85).
 #
-# Usage: bump-binaries.sh [<gh|yq|uv|tofu|tflint|node|npm|betterleaks|python>...]
-#        With no argument it runs all nine tools; with names it runs only those, always in the fixed order.
+# Usage: bump-binaries.sh [<gh|yq|uv|tofu|tflint|node|npm|betterleaks|python|trivyignore>...]
+#        With no argument it runs all nine tools and then the trivyignore leg; with names it runs only
+#        those, always in the fixed order.
 # Env:   REPO (owner/repo), GH_TOKEN (gh, authenticated for push+PR, and to close and comment on the
 #        superseded PRs), APP_SLUG, BOT_USER_ID (the bot's user id, for the commit's noreply email),
 #        COSIGN_OUTCOME and COSIGN_BIN (betterleaks and tofu: the cosign install step's outcome, which must
-#        be `success`, and the absolute path of the pinned cosign binary, the only way cosign is run)
+#        be `success`, and the absolute path of the pinned cosign binary, the only way cosign is run),
+#        TRIVY_STALE_FILE (optional: the stale list the trivyignore leg reads; may not exist)
 # Exit:  1, with nothing pushed or opened: an unknown tool name, a run date that is not eight digits, a
 #        failed `gh pr list` or one returning 500 or more records, an ls-remote failure on the weekly
 #        branch check, today's weekly branch already on origin, an open weekly PR not older than today's, a
 #        failed push. 1 after the fact: a failed `gh pr create` (nothing is closed), any failed close (after
-#        every close was attempted), any failed leg (after the PR, if any leg moved, is opened and the
-#        closes are done). 0 otherwise, a run where nothing moved and nothing failed included.
+#        every close was attempted), any failed leg (after the PR, if any leg moved or removed an entry, is opened
+#        and the closes are done). 0 otherwise, a run where nothing moved, nothing was removed and nothing
+#        failed included.
 set -euo pipefail
 
-ALL_TOOLS=(gh yq uv tofu tflint node npm betterleaks python)
+ALL_TOOLS=(gh yq uv tofu tflint node npm betterleaks python trivyignore)
 requested=("$@")
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 repo="${REPO:?REPO must be set, e.g. 603-Identity/devcontainers}"
@@ -96,7 +111,8 @@ STEP_FILE=""   # a leg's file for the step word of the step it is in
 
 # step <word>: record which step of the leg is running, from a fixed vocabulary written in this script
 # (resolve, cosign, version shape, pin read, checksum shape, downgrade, decline check, swap names,
-# rewrite, commit). A failed leg is reported by this word, never by upstream text.
+# rewrite, commit; the trivyignore leg: prune, prune check, commit). A failed leg is reported by this
+# word, never by upstream text.
 step() { [ -z "$STEP_FILE" ] || printf '%s' "$1" > "$STEP_FILE"; }
 
 # need_cosign <tool>: cosign runs only by the absolute path in COSIGN_BIN, never by a PATH lookup, and
@@ -643,6 +659,67 @@ leg() {
   echo moved > "$work/$tool.status"
 }
 
+# trivyignore_leg: the final leg (see the header). Run in a subshell by the loop below, like `leg`. It
+# writes its outcome word to $work/trivyignore.status last (moved or uptodate) and, for the PR body, the
+# removed entries to $work/trivyignore.report. TRIVY_STALE_FILE is untrusted input: this leg never reads
+# it, trivy-prune.sh does, and validates every line first. The prune script is the one next to this one,
+# chosen by no variable.
+trivyignore_leg() {
+  local ign="$root/.trivyignore.yaml" out="$work/trivyignore.out" report="$work/trivyignore.report"
+  local prune="$root/.github/scripts/trivy-prune.sh" stale="${TRIVY_STALE_FILE:-}" numstat removed
+  STEP_FILE="$work/trivyignore.step"
+  step prune
+  if [ -z "$stale" ]; then
+    echo "trivyignore: no stale list given: nothing to remove"
+    echo uptodate > "$work/trivyignore.status"
+    return 0
+  fi
+  if [ ! -f "$stale" ]; then
+    echo "::warning::trivyignore: the stale list is missing, so no stale exception is removed"
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+      echo "Warning: the stale-exception list was not found, so no stale Trivy exception was removed." >> "$GITHUB_STEP_SUMMARY"
+    fi
+    echo uptodate > "$work/trivyignore.status"
+    return 0
+  fi
+  if [ ! -s "$stale" ]; then
+    echo "trivyignore: the stale list is empty: nothing to remove"
+    echo uptodate > "$work/trivyignore.status"
+    return 0
+  fi
+
+  # The loop restores the file from this copy when the leg fails after the move.
+  cp "$ign" "$work/trivyignore.snap"
+  printf '%s' "$ign" > "$work/trivyignore.df"
+  bash "$prune" apply "$ign" "$stale" "$out" "$report"
+  removed="$(awk '!/^unmatched [0-9]+$/ { n++ } END { print n + 0 }' "$report")"
+  if [ "$removed" -eq 0 ]; then
+    echo "trivyignore: no listed entry is in .trivyignore.yaml: nothing to remove"
+    echo uptodate > "$work/trivyignore.status"
+    return 0
+  fi
+  step "prune check"
+  bash "$prune" check "$ign" "$out"
+  step prune
+  cat "$out" > "$ign"
+  git -C "$root" add -- .trivyignore.yaml
+  numstat="$(git -C "$root" diff --cached --numstat)"
+  if [ "$(printf '%s\n' "$numstat" | awk -F'\t' '$3 == ".trivyignore.yaml" && $1 == "0" && $2 ~ /^[0-9]+$/ { ok++ } END { print ok + 0 }')" -ne 1 ] \
+    || [ "$(printf '%s\n' "$numstat" | awk 'END { print NR }')" -ne 1 ]; then
+    echo "::error::trivyignore: the staged change is not a deletion in .trivyignore.yaml alone" >&2
+    exit 1
+  fi
+  step commit
+  git -C "$root" config user.name "${APP_SLUG}[bot]"
+  git -C "$root" config user.email "${BOT_USER_ID}+${APP_SLUG}[bot]@users.noreply.github.com"
+  if [ ! -e "$work/branch-cut" ]; then
+    git -C "$root" switch -c "$weekly_branch"
+    : > "$work/branch-cut"
+  fi
+  git -C "$root" commit -m "build(trivy): remove stale .trivyignore.yaml entries"
+  echo moved > "$work/trivyignore.status"
+}
+
 # --- the run -------------------------------------------------------------------------------------
 # Every check below runs before any network or git call.
 selected() { # selected <tool>: the tool is in the run
@@ -670,12 +747,17 @@ export TMPDIR="$work"
 gh auth setup-git
 
 moved=() declined=() failed=() failed_steps=() decline_branches=()
+pruned=0   # the trivyignore leg removed at least one entry
 for tool in "${ALL_TOOLS[@]}"; do
   selected "$tool" || continue
   echo "::group::$tool"
   # Never in a tested context (if, while, ||, && or !): bash switches errexit off there.
   set +e
-  ( set -euo pipefail; leg "$tool" )
+  if [ "$tool" = trivyignore ]; then
+    ( set -euo pipefail; trivyignore_leg )
+  else
+    ( set -euo pipefail; leg "$tool" )
+  fi
   rc=$?
   set -e
   echo "::endgroup::"
@@ -683,20 +765,20 @@ for tool in "${ALL_TOOLS[@]}"; do
   if [ "$rc" -ne 0 ] || [ -z "$status" ]; then
     word="$(cat "$work/$tool.step" 2> /dev/null || true)"
     case "$word" in
-      resolve | cosign | "version shape" | "pin read" | "checksum shape" | downgrade | "decline check" | "swap names" | rewrite | commit) ;;
+      resolve | cosign | "version shape" | "pin read" | "checksum shape" | downgrade | "decline check" | "swap names" | rewrite | prune | "prune check" | commit) ;;
       *) word=resolve ;;
     esac
     # Leave the tree and the index as the last commit had them.
     if [ -f "$work/$tool.snap" ]; then
       cp "$work/$tool.snap" "$(cat "$work/$tool.df")"
-      if [ "$word" = commit ]; then git -C "$root" reset -q -- "$(cat "$work/$tool.df")" || true; fi
+      case "$word" in commit | prune | "prune check") git -C "$root" reset -q -- "$(cat "$work/$tool.df")" || true ;; esac
     fi
     echo "::error::$tool: failed at step: $word" >&2
     failed+=("$tool"); failed_steps+=("$word")
     continue
   fi
   case "$status" in
-    moved) moved+=("$tool") ;;
+    moved) if [ "$tool" = trivyignore ]; then pruned=1; else moved+=("$tool"); fi ;;
     declined) declined+=("$tool"); decline_branches+=("$(cat "$work/$tool.decline")") ;;
   esac
 done
@@ -709,7 +791,7 @@ if [ "${#declined[@]}" -gt 0 ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   } >> "$GITHUB_STEP_SUMMARY"
 fi
 
-if [ "${#moved[@]}" -gt 0 ]; then
+if [ "${#moved[@]}" -gt 0 ] || [ "$pruned" -eq 1 ]; then
   # Today's weekly branch on origin (exact-ref compare, see the decline check): a second run on the
   # same day that has something to propose fails and pushes nothing. Never force-pushed or deleted.
   rc=0
@@ -750,10 +832,13 @@ if [ "${#moved[@]}" -gt 0 ]; then
     superseded+=("$pr_num"); superseded_heads+=("$pr_head")
   done <<< "$pr_listing"
 
-  body="Opened by \`bump-binaries.yml\` (#29): one grouped bump for the run of ${run_date}.
+  body="Opened by \`bump-binaries.yml\` (#29): one grouped bump for the run of ${run_date}."
+  if [ "${#moved[@]}" -gt 0 ]; then
+    body+="
 
 Each checksum below was taken from that release's own published checksum file (or, for
 npm, the registry's \`integrity\` field) -- never from hashing the download."
+  fi
   for tool in "${moved[@]}"; do
     body+="
 
@@ -775,6 +860,24 @@ New ARG values: $(cat "$work/$tool.args")
 DEVC-D11 cites consumers running actions/setup-python at the image's version, so a patch bump may call for consumer pin PRs (tracked on #556)."
     fi
   done
+  if [ "$pruned" -eq 1 ]; then
+    body+="
+
+### Stale Trivy exceptions removed
+
+The daily no-ignore Trivy scan reported these \`.trivyignore.yaml\` entries as matching no finding. One commit, \`build(trivy): remove stale .trivyignore.yaml entries\`, removes them and nothing else."
+    while IFS=$'\t' read -r rm_id rm_paths; do
+      [ "$rm_id" != unmatched ] || continue
+      [ -n "$rm_id" ] || continue
+      rm_line="- \`${rm_id}\`:"
+      while IFS= read -r rm_path; do rm_line+=" \`${rm_path}\`"; done <<< "${rm_paths//$'\t'/$'\n'}"
+      body+="
+${rm_line}"
+    done < "$work/trivyignore.report"
+    body+="
+
+The differential Trivy gate on this PR goes red if a removed entry's finding is still present. To keep the entries, revert that commit."
+  fi
   if [ "${#declined[@]}" -gt 0 ]; then
     body+="
 
@@ -800,14 +903,30 @@ These tools were not bumped in this PR; the step that failed is named."
     for i in "${!superseded[@]}"; do body+="
 - #${superseded[$i]} (\`${superseded_heads[$i]}\`)"; done
   fi
-  body+="
+  # The closing paragraph says only what is true of this run: tool reading advice when a tool moved, the
+  # removal note when the trivyignore leg moved, and the code_paths that make architect-review required.
+  if [ "${#moved[@]}" -gt 0 ]; then
+    body+="
 
 This still needs a human review before merge: read each release's notes above (and the
 diff since each tool's old label yourself -- this PR links the releases, not compares). For
 Node, also open the matching CI-pin PRs in every consuming repo; for OpenTofu each
 consumer moves its tofu_version in the PR that takes the new image digest. To drop a tool,
-revert its commit. The ordinary gates (hadolint, Trivy, the smoke test, the template test, and
-architect-review because \`images/\` is a code_path) run on this PR like any other."
+revert its commit."
+  else
+    body+="
+
+This still needs a human review before merge."
+  fi
+  if [ "$pruned" -eq 1 ]; then body+=" To keep a removed exception, revert the removal commit."; fi
+  review_reason="\`images/\` is a code_path"
+  if [ "${#moved[@]}" -eq 0 ]; then
+    review_reason="\`.trivyignore.yaml\` is a code_path"
+  elif [ "$pruned" -eq 1 ]; then
+    review_reason="\`images/\` and \`.trivyignore.yaml\` are code_paths"
+  fi
+  body+=" The ordinary gates (hadolint, Trivy, the smoke test, the template test, and
+architect-review because ${review_reason}) run on this PR like any other."
 
   git -C "$root" push -u origin "$weekly_branch"
   new_pr="$(gh pr create --repo "$repo" --head "$weekly_branch" --base main \
