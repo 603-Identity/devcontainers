@@ -32,8 +32,8 @@ RUN apt-get update \
 # Residual risk: that file is fetched over TLS but its detached GPG signature
 # (SHASUMS256.txt.asc) is not verified here. Doing that needs the Node release team's
 # keyring pinned in this repo; tracked in docs/threat_model.md § "Known gaps".
-ARG NODE_VERSION=26.13.1
-ARG NODE_SHA256=5c063e46bab0fbc1c17cc445d7ff129cbdcd0471be6ed83b6ab864f8143bc864
+ARG NODE_VERSION=26.14.0
+ARG NODE_SHA256=9d71dc178e15eb59247e7acfc863b1ad501d0c8feffbec81ff775d43cfb0e8f1
 RUN curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" \
         -o /tmp/node.tar.xz \
     && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
