@@ -111,8 +111,8 @@ COPY --chmod=0644 files/secret-scan/org.toml /usr/local/share/devc/secret-scan/o
 # 3.14); uv downloads one only when neither satisfies the request (another minor, or an
 # exact patch other than the pinned one). uv prefers interpreters it manages, so one
 # already installed in the home volume is used ahead of the image's.
-ARG UV_VERSION=0.13.10
-ARG UV_SHA256=bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+ARG UV_VERSION=0.13.12
+ARG UV_SHA256=0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee
 RUN curl -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" \
         -o /tmp/uv.tar.gz \
     && echo "${UV_SHA256}  /tmp/uv.tar.gz" | sha256sum -c - \
@@ -134,8 +134,8 @@ RUN curl -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/
 # resolves to this one, unless an entry in ~/.local/bin, which leads PATH, shadows it. apt's scripts keep
 # their absolute /usr/bin/python3 shebangs and stay on 3.14.
 ARG PYTHON_VERSION=3.15.2
-ARG PYTHON_BUILD=20261124
-ARG PYTHON_SHA256=d94bcba1ca1c63f591fa63109c3eeaacc76ee6796844ac7bdf2ae10715646f05
+ARG PYTHON_BUILD=20261201
+ARG PYTHON_SHA256=45b4e4173efa8ffffa57af181517e4d62fed031c26e6dcff7962b356a0e34e21
 RUN curl -fsSL "https://github.com/astral-sh/python-build-standalone/releases/download/${PYTHON_BUILD}/cpython-${PYTHON_VERSION}%2B${PYTHON_BUILD}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz" \
         -o /tmp/python.tar.gz \
     && echo "${PYTHON_SHA256}  /tmp/python.tar.gz" | sha256sum -c - \
