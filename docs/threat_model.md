@@ -109,8 +109,8 @@ at build and publish time, before any consumer pulls.
 
 2. **Exceptions expire.** The only way past the vulnerability gate that publishes is an entry in
    [`.trivyignore.yaml`](../.trivyignore.yaml) (the pull-request gate also passes a finding the
-   published image already has). Each entry is scoped by path to one binary,
-   carries a written reason, and expires within 30 days. After that date the weekly
+   published image already has). Each entry is scoped by path to one binary or to one package bundled in the pinned npm
+   release (`docs/trivy-renewal.md`), carries a written reason, and expires within 30 days. After that date the weekly
    rebuild fails until someone re-reviews the entry. That file is in `code_paths`, so any
    edit to it needs the architect review. The not-required `trivy-expiry.yml` check turns red
    within 10 days of an expiry, and the renewal evidence comes from the `trivy-evidence` CI
@@ -542,6 +542,15 @@ Every repo in both orgs gets a container from these images unless one of these a
 
 These are stated plainly so nobody trusts the setup for more than it does:
 
+- **npm's bundled tar is vulnerable, and excepted.** The tar npm bundles extracts every package
+  `npm install` fetches into the container, and the excepted advisories include symlink escapes
+  out of the extraction directory and unbounded decompression memory; anyone running the node
+  image has this exposure until npm ships a release bundling a fixed tar. One id,
+  CVE-2026-140242, is fixed in tar 7.5.24 inside npm 12.2.3's declared range, and its entry stands
+  only because the maintainer declined swapping npm 12.2.3's bundled tar to 7.5.24 in a decision
+  recorded in #762's approved spec, a choice rather than a missing fix. The entries are
+  time-boxed by the shared expiry and removed by the trigger in `docs/trivy-renewal.md`, and that
+  removal is by hand, not automated.
 - **A failed dev-App step leaves earlier images published, and publishing needs Anthropic's CDN.**
   `build-and-test.sh` pushes base, tofu and node before it builds, smoke-tests and scans the
   devapp images (each image is checked before its own push, not before every push). If a devapp
