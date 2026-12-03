@@ -85,7 +85,7 @@ gates:
     - { cwd: ".", run: "shellcheck images/base/files/*.sh images/devapp/files/gh images/devapp/files/dev-token images/devapp/files/devapp-check.sh images/devapp/files/claude-fetch.sh images/devapp/files/plugin-install.sh tests/*.sh .github/scripts/*.sh tools/*.sh tools/host/*.sh tools/tests/*.sh" }
     - { cwd: "tools/devc-verify", run: "GOWORK=off GOFLAGS=-mod=vendor GOPROXY=off GOTOOLCHAIN=local go test ./..." }
     - { cwd: ".", run: "bash tools/tests/run-gate-tests.sh" }
-    - { cwd: ".", run: "docker run --rm -v \"$PWD:/repo:ro\" -w /repo ghcr.io/zizmorcore/zizmor:1.32.0@sha256:3014cc8f68f663935f69b3c3e0e41f5ce102b268d97db13db0f62208747f860d --offline .github/workflows template/.github/workflows" }
+    - { cwd: ".", run: "docker run --rm -v \"$PWD:/repo:ro\" -w /repo ghcr.io/zizmorcore/zizmor:1.33.1@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516 --offline .github/workflows template/.github/workflows" }
     - { cwd: ".", run: "bash .github/scripts/build-and-test.sh local" }
     - { cwd: ".", run: "bash tests/template-proof.sh" }
 
