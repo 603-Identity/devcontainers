@@ -7,14 +7,22 @@ name: Bump pinned binaries
 # line; npm: the newest release the current node pin supports; python: the newest build of the
 # pinned major.minor, #561), takes the checksum
 # from that release's own published file, and opens ONE grouped PR per run (#715): one commit per
-# tool that is behind, on bump/weekly-<YYYYMMDD>. A tool that fails is named in the PR body and
-# does not stop the others; a new weekly PR closes the older open one this App opened.
+# tool that is behind, on bump/weekly-<YYYYMMDD>, and, last, one commit that removes the stale
+# .trivyignore.yaml entries the daily Trivy job reported (#763), when there are any. A tool that fails
+# is named in the PR body and does not stop the others; a new weekly PR closes the older open one this
+# App opened.
 #
 # A PR opened with the job's GITHUB_TOKEN does not trigger the required-check
 # workflows (GitHub's own anti-recursion rule), so pushing and opening the PR uses a
 # GitHub App installation token instead, scoped to just this repo with
 # contents: write + pull-requests: write. Record the app in docs/threat_model.md's
 # credential table if its scopes ever change.
+#
+# The stale-entry list is an artifact of the daily trivy-daily.yml run. It is selected and downloaded
+# by trivy-stale-fetch.sh with the job's own GITHUB_TOKEN (actions: read), never the App token, and is
+# untrusted input: bump-binaries.sh hands it to trivy-prune.sh, which can only delete whole entries.
+# The fetch step continues on error: an unexpected local failure (a failed mkdir or mktemp, say)
+# leaves no list, the tool legs still run, and the trivyignore leg writes its one fixed warning.
 #
 # The App's private key is a secret of the `bump-binaries` Environment, restricted to deployments
 # from `main`, so a workflow run on any other branch cannot read it (#102). The job declares that
@@ -44,10 +52,18 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read   # checkout only; the push and PR use the App token below
+      actions: read    # trivy-stale-fetch.sh lists trivy-daily.yml runs and downloads one artifact
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Fetch the stale Trivy exception list
+        id: trivy-stale
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/trivy-stale-fetch.sh "$RUNNER_TEMP/trivy-stale-in"
 
       # betterleaks (#190) and tofu (#717): the checksum file is taken after cosign verifies its
       # signature (betterleaks's sigstore bundle, tofu's keyless .sig and .pem). cosign is pinned
@@ -106,4 +122,5 @@ jobs:
           BOT_USER_ID: ${{ steps.bot.outputs.id }}
           COSIGN_OUTCOME: ${{ steps.cosign.outcome }}
           COSIGN_BIN: ${{ runner.temp }}/cosign-bin/cosign
+          TRIVY_STALE_FILE: ${{ runner.temp }}/trivy-stale-in/stale.tsv
         run: bash .github/scripts/bump-binaries.sh

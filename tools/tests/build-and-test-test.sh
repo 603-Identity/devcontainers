@@ -29,6 +29,16 @@ in_list() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; }
 violation() { echo "$*" >> "$BT_STATE/violations"; echo "fake docker: unexpected call: $*" >&2; exit 99; }
 status_for() { local p; for p in $BT_GATE_FAIL; do [ "${p%%:*}" = "$1" ] && { echo "${p##*:}"; return; }; done; echo 0; }
 noise() { echo "BT-NOISE docker $1"; echo "BT-NOISE docker $1" >&2; }
+# BT_REMOVAL_ID: node's image has that finding, and a JSON scan reports it only when the ignore file
+# the scan is given (--ignorefile, a /src path under $BT_ROOT) does not hold the id.
+removal_report() { # removal_report <out> <args...>
+  local out="$1" a p i; shift
+  [ -n "${BT_REMOVAL_ID:-}" ] || return 0
+  a=("$@"); p=
+  for ((i = 0; i < ${#a[@]}; i++)); do [ "${a[i]}" = --ignorefile ] && p="$BT_ROOT/${a[i + 1]#/src/}"; done
+  grep -qF -- "$BT_REMOVAL_ID" "$p" 2>/dev/null && return 0
+  echo "{\"Results\":[{\"Target\":\"tool (gobinary)\",\"Class\":\"lang-pkgs\",\"Vulnerabilities\":[{\"VulnerabilityID\":\"$BT_REMOVAL_ID\",\"PkgName\":\"stdlib\",\"PkgPath\":\"usr/bin/tool\",\"InstalledVersion\":\"1\",\"FixedVersion\":\"2\"}]}]}" > "${out#/src/}"
+}
 cmd="${1:-}"; shift || true
 case "$cmd" in
   pull)
@@ -79,11 +89,13 @@ case "$cmd" in
             echo "published-scan:$f" >> "$BT_LOG"; echo "published-scan:$f $*" >> "$BT_STATE/trivy-args"; noise trivy
             in_list "$f" "$BT_PUB_SCAN_FAIL" && exit 1
             [ -f "$BT_REPORTS/pub-$f.json" ] && cp "$BT_REPORTS/pub-$f.json" "${out#/src/}" || echo '{}' > "${out#/src/}"
+            [ "$f" != node ] || removal_report "$out" "$@"
             exit 0 ;;
           *"--format json"*)
             echo "gate:$f" >> "$BT_LOG"; echo "gate:$f $*" >> "$BT_STATE/trivy-args"; noise trivy
             st="$(status_for "$f")"; [ "$st" -eq 0 ] || exit "$st"
             [ -f "$BT_REPORTS/pr-$f.json" ] && cp "$BT_REPORTS/pr-$f.json" "${out#/src/}" || echo '{}' > "${out#/src/}"
+            [ "$f" != node ] || removal_report "$out" "$@"
             exit 0 ;;
           *) violation trivy "$@" ;;
         esac ;;
@@ -116,7 +128,7 @@ case "$*" in
   "fetch --no-tags --depth=1 origin $BT_BASE_SHA") echo "gitfetch" >> "$BT_LOG"; noise fetch
     [ "$BT_GIT_FAIL" = fetch ] && exit 1; exit 0 ;;
   "show $BT_BASE_SHA:.trivyignore.yaml") echo "gitshow" >> "$BT_LOG"; noise show
-    [ "$BT_GIT_FAIL" = show ] && exit 1; echo "# base ignore file"; exit 0 ;;
+    [ "$BT_GIT_FAIL" = show ] && exit 1; echo "# base ignore file"; [ -z "${BT_REMOVAL_ID:-}" ] || echo "  - id: $BT_REMOVAL_ID"; exit 0 ;;
   *) echo "fake git: unexpected call: $*" >> "$BT_STATE/violations"; exit 99 ;;
 esac
 EOF
@@ -170,7 +182,7 @@ run_script() { # run_script <args...>; sets RC; BT_* variables come from the cal
     export BT_GATE_FAIL="${BT_GATE_FAIL:-}" BT_BUILD_FAIL="${BT_BUILD_FAIL:-}" BT_SMOKE_FAIL="${BT_SMOKE_FAIL:-}"
     export BT_PULL_FAIL="${BT_PULL_FAIL:-}" BT_PUB_SCAN_FAIL="${BT_PUB_SCAN_FAIL:-}" BT_RMI_FAIL="${BT_RMI_FAIL:-}"
     export BT_GIT_FAIL="${BT_GIT_FAIL:-}" BT_RESOLVE_FAIL="${BT_RESOLVE_FAIL:-}" BT_REFS BT_BASE_SHA="$BASE_SHA"
-    export BT_REPORTS="$SCRATCH/reports"
+    export BT_REPORTS="$SCRATCH/reports" BT_ROOT="$SCRATCH" BT_REMOVAL_ID="${BT_REMOVAL_ID:-}"
     unset REGISTRY GITHUB_EVENT_NAME GITHUB_EVENT_PATH
     [ -z "$EV_NAME" ] || export GITHUB_EVENT_NAME="$EV_NAME"
     [ -z "$EV_PATH" ] || export GITHUB_EVENT_PATH="$EV_PATH"
@@ -323,6 +335,26 @@ check "deferral line" has "$OUT" '::error::node: Trivy gate failed (exit 1); def
 assert_eq "$DESC: the last lines" $'::error::Trivy gate failed for node\nTrivy gate failed for: node' "$(printf '%s\n' "$OUT" | tail -n 2)"
 for f in $FLAVORS; do check "$f scanned" log_has "gate:$f"; done
 check "no noise" no_noise
+done_run
+
+# a bump PR that removes a stale .trivyignore.yaml entry (#763): the published image is scanned with the
+# base commit's file, which still holds the entry, the PR image with the PR's file, which does not
+DESC="pr, a removed entry whose finding is still present"; BEFORE=$FAILED
+new_run; pr_event
+printf '# the PR ignore file: the entry is gone\nvulnerabilities: []\n' > "$SCRATCH/.trivyignore.yaml"
+BT_REMOVAL_ID=CVE-2026-0042 run_script local
+assert_eq "$DESC: exit status" 1 "$RC"
+check "added line" has "$OUT" '::error::node: added CVE-2026-0042 stdlib usr/bin/tool installed 1 fixed 2'
+check "deferral line" has "$OUT" '::error::node: Trivy gate failed (exit 1); deferred to the end of the run'
+assert_eq "$DESC: only node fails" 'Trivy gate failed for: node' "$(printf '%s\n' "$OUT" | tail -n 1)"
+done_run
+
+DESC="pr, the entry kept (no added finding)"; BEFORE=$FAILED
+new_run; pr_event
+printf '# the PR ignore file: the entry is kept\nvulnerabilities:\n  - id: CVE-2026-0042\n' > "$SCRATCH/.trivyignore.yaml"
+BT_REMOVAL_ID=CVE-2026-0042 run_script local
+assert_eq "$DESC: exit status" 0 "$RC"
+check_not "no added line" grep_in "$OUT" 'added CVE-2026-0042'
 done_run
 
 DESC="pr, a secret"; BEFORE=$FAILED

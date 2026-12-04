@@ -31,7 +31,24 @@ setup() {
   R="$SCRATCH/root"
   O="$SCRATCH/origin.git"
   mkdir -p "$R/.github/scripts" "$R/images/base" "$R/images/tofu" "$R/images/node" "$SCRATCH/bin" "$SCRATCH/cosign-bin"
-  cp "$SCRIPT" "$R/.github/scripts/"
+  cp "$SCRIPT" "$ROOT_DIR/.github/scripts/trivy-prune.sh" "$R/.github/scripts/"
+  cat > "$R/.trivyignore.yaml" <<'EOF'
+# header comment
+#
+vulnerabilities:
+  - id: CVE-2026-0001
+    paths: ["usr/local/bin/tofu"]
+    statement: "first"
+    expired_at: 2026-12-17
+  - id: CVE-2026-0002
+    paths: ["usr/local/bin/yq"]
+    statement: "second"
+    expired_at: 2026-12-17
+  - id: CVE-2026-0002
+    paths: ["usr/local/bin/tofu"]
+    statement: "third"
+    expired_at: 2026-12-17
+EOF
   cat > "$R/images/base/Dockerfile" <<EOF
 ARG GH_VERSION=1.0.0
 ARG GH_SHA256=$SHA_OLD
@@ -72,7 +89,8 @@ EOF
   export FAKE_SHA_NEW="$SHA_NEW" FAKE_INT_NEW="$INT_NEW"
   unset FAKE_CURL_FAIL FAKE_GH_FAIL FAKE_COMMIT_RC FAKE_COMMIT_FAIL FAKE_PUSH_FAIL FAKE_LSREMOTE_FAIL FAKE_PRLIST_FAIL \
     FAKE_PRLIST_COUNT FAKE_CREATE_FAIL FAKE_CLOSE_FAIL FAKE_COSIGN_FAIL FAKE_TAG_GH FAKE_TAG_TOFU FAKE_COSIGN_OUTCOME \
-    FAKE_COSIGN_BIN FAKE_SUMMARY FAKE_ALL_FAIL FAKE_CHECKSUM_GH FAKE_BAD_NODE_LATEST
+    FAKE_COSIGN_BIN FAKE_SUMMARY FAKE_ALL_FAIL FAKE_CHECKSUM_GH FAKE_BAD_NODE_LATEST FAKE_NUMSTAT_BAD FAKE_PRUNE_COMMIT_FAIL \
+    TRIVY_STALE_FILE TRIVY_PRUNE_SCRIPT
   cat > "$SCRATCH/bin/gh" <<'G'
 #!/usr/bin/env bash
 echo "gh $*" >> "$FAKE_LOG"
@@ -108,7 +126,10 @@ G
 #!/usr/bin/env bash
 echo "git $*" >> "$FAKE_LOG"
 case "$*" in
-  *" commit "*) [ -z "${FAKE_COMMIT_FAIL:-}" ] || case "$*" in *"bump $FAKE_COMMIT_FAIL "*) exit 1 ;; esac ;;
+  *" commit "*)
+    [ -z "${FAKE_PRUNE_COMMIT_FAIL:-}" ] || case "$*" in *"remove stale .trivyignore.yaml"*) exit 1 ;; esac
+    [ -z "${FAKE_COMMIT_FAIL:-}" ] || case "$*" in *"bump $FAKE_COMMIT_FAIL "*) exit 1 ;; esac ;;
+  *"diff --cached --numstat"*) [ -z "${FAKE_NUMSTAT_BAD:-}" ] || { printf '1\t0\t.trivyignore.yaml\n'; exit 0; } ;;
   *" push "*) [ -z "${FAKE_PUSH_FAIL:-}" ] || exit 1 ;;
   *ls-remote*) [ -z "${FAKE_LSREMOTE_FAIL:-}" ] || case "$*" in *"$FAKE_LSREMOTE_FAIL"*) exit 128 ;; esac ;;
 esac
@@ -176,11 +197,23 @@ D
   chmod +x "$SCRATCH/bin/"* "$SCRATCH/cosign-bin/cosign"
 }
 
+# fake_yq: a yq first on PATH that fails on a read of the leg's result file (the AFTER file of
+# `trivy-prune.sh check`), and is the real yq otherwise.
+fake_yq() {
+  cat > "$SCRATCH/bin/yq" <<YQ
+#!/usr/bin/env bash
+case "\${*: -1}" in */trivyignore.out) exit 1 ;; esac
+exec "$(command -v yq)" "\$@"
+YQ
+  chmod +x "$SCRATCH/bin/yq"
+}
+
 run() { # run [tool...] -> RC, OUT (stdout and stderr)
   RC=0
-  OUT="$(env PATH="$SCRATCH/bin:/usr/bin:/bin" REPO=o/r APP_SLUG=app BOT_USER_ID=1 GH_TOKEN=t \
+  OUT="$(env PATH="$SCRATCH/bin:/usr/bin:/bin:$(dirname "$(command -v yq)")" REPO=o/r APP_SLUG=app BOT_USER_ID=1 GH_TOKEN=t \
     COSIGN_OUTCOME="${FAKE_COSIGN_OUTCOME-success}" COSIGN_BIN="${FAKE_COSIGN_BIN:-$SCRATCH/cosign-bin/cosign}" \
     ${FAKE_SUMMARY:+GITHUB_STEP_SUMMARY="$FAKE_SUMMARY"} \
+    ${TRIVY_STALE_FILE:+TRIVY_STALE_FILE="$TRIVY_STALE_FILE"} ${TRIVY_PRUNE_SCRIPT:+TRIVY_PRUNE_SCRIPT="$TRIVY_PRUNE_SCRIPT"} \
     bash "$R/.github/scripts/bump-binaries.sh" "$@" 2>&1)" || RC=$?
 }
 done_case() { rm -rf "$SCRATCH"; }
@@ -585,6 +618,140 @@ FAKE_COSIGN_BIN=cosign-bin/cosign run tofu betterleaks gh
 gate_case "COSIGN_BIN is relative"
 done_case
 
+# --- the trivyignore leg (#763): stale entries removed as the run's last commit ------------------------------------------
+IGN=.trivyignore.yaml
+stale_file() { printf '%b' "$1" > "$SCRATCH/stale.tsv"; TRIVY_STALE_FILE="$SCRATCH/stale.tsv"; }
+all_subjects() { "$REAL_GIT" -C "$R" log --reverse --format=%s "main..HEAD" | tr '\n' '|'; }
+REMOVAL='build(trivy): remove stale .trivyignore.yaml entries'
+ign_restored() { # ign_restored <case>: the file and the index are as the last commit had them
+  if [ "$(cat "$R/$IGN")" = "$("$REAL_GIT" -C "$R" show "HEAD:$IGN")" ]; then pass; else fail "the ignore file is as the last commit had it ($1)"; fi
+  if [ -z "$("$REAL_GIT" -C "$R" diff --cached --name-only)" ]; then pass; else fail "the index is clean ($1)"; fi
+}
+
+setup
+stale_file 'CVE-2026-0002\tusr/local/bin/tofu\n'
+run trivyignore
+assert_rc "only the trivyignore leg moved" 0 "$RC"
+assert_eq "one commit, the removal" "$REMOVAL|" "$(all_subjects)"
+assert_eq "the commit changes exactly the ignore file, with zero added lines" "0	4	$IGN" "$("$REAL_GIT" -C "$R" show --numstat --format= HEAD | tr -d '\r')"
+assert_eq "exactly the listed entry is gone" "CVE-2026-0001 CVE-2026-0002" "$(yq '.vulnerabilities[].id' "$R/$IGN" | tr '\n' ' ' | sed 's/ $//')"
+assert_eq "the other entry with that id stays" "usr/local/bin/yq" "$(yq '.vulnerabilities[1].paths[0]' "$R/$IGN")"
+assert_eq "the header is untouched" "$("$REAL_GIT" -C "$R" show "main:$IGN" | head -n 3)" "$(head -n 3 "$R/$IGN")"
+assert_eq "one PR created" "1" "$(count_log '^gh pr create')"
+assert_eq "the title is unchanged" "build(images): bump pinned binaries (weekly $DATE)" "$(cat "$FAKE_TITLE")"
+body_has '### Stale Trivy exceptions removed' "the body has the removal section"
+body_has '- `CVE-2026-0002`: `usr/local/bin/tofu`' "the body names the removed entry"
+body_has "differential Trivy gate" "the body names the gate as the safety net"
+body_has "revert that commit" "the body says reverting keeps the entries"
+body_lacks "Each checksum below" "no checksum sentence when no tool moved"
+body_lacks '`images/` is a code_path' "the closing paragraph does not name images/"
+body_has '`.trivyignore.yaml` is a code_path' "the closing paragraph names .trivyignore.yaml as a code_path"
+body_lacks "release's notes" "no release-notes advice when no tool moved"
+body_lacks "Failed tools" "no failed section"
+done_case
+
+setup
+stale_file 'CVE-2026-0001\tusr/local/bin/tofu\n'
+run gh trivyignore
+assert_rc "a tool and the leg moved" 0 "$RC"
+assert_eq "the removal commit is last" "build(images): bump gh 1.0.0 -> 1.1.0|$REMOVAL|" "$(all_subjects)"
+body_has "Each checksum below" "the checksum sentence is there when a tool moved"
+body_has '`images/` and `.trivyignore.yaml` are code_paths' "the closing paragraph names both code_paths"
+body_has "### Stale Trivy exceptions removed" "the removal section"
+section_has gh "gh 1.0.0 -> 1.1.0" "the tool section"
+done_case
+
+# no commit: unset, missing, empty, no matching entry
+setup
+run trivyignore
+assert_rc "TRIVY_STALE_FILE unset" 0 "$RC"
+no_git_write "unset TRIVY_STALE_FILE"
+done_case
+setup
+TRIVY_STALE_FILE="$SCRATCH/none.tsv" FAKE_SUMMARY="$SCRATCH/summary.md" run trivyignore
+assert_rc "a missing stale file" 0 "$RC"
+no_git_write "missing stale file"
+assert_eq "the summary gets the one fixed warning" "Warning: the stale-exception list was not found, so no stale Trivy exception was removed." "$(cat "$SCRATCH/summary.md")"
+done_case
+setup
+TRIVY_STALE_FILE="$SCRATCH/none.tsv" FAKE_SUMMARY="$SCRATCH/summary.md" run gh trivyignore
+assert_rc "a missing stale file with a tool move" 0 "$RC"
+assert_eq "one commit only, the tool's" "build(images): bump gh 1.0.0 -> 1.1.0|" "$(all_subjects)"
+assert_eq "the summary gets the one fixed warning (with moves)" "Warning: the stale-exception list was not found, so no stale Trivy exception was removed." "$(cat "$SCRATCH/summary.md")"
+body_lacks "Stale Trivy exceptions" "no removal section"
+done_case
+setup
+stale_file ''
+run trivyignore
+assert_rc "an empty stale file" 0 "$RC"
+no_git_write "empty stale file"
+done_case
+setup
+stale_file 'CVE-2026-0003\tusr/local/bin/tofu\nCVE-2026-0001\tother/path\n'
+run trivyignore
+assert_rc "no matching entry" 0 "$RC"
+no_git_write "no matching entry"
+assert_eq "the ignore file is untouched" "$("$REAL_GIT" -C "$R" show "HEAD:$IGN")" "$(cat "$R/$IGN")"
+done_case
+
+# leg failures: the leg is named with its step word, the file is restored, the other tools still commit
+setup
+stale_file 'not a valid line\n'
+run gh trivyignore
+assert_rc "a malformed stale file fails the leg" 1 "$RC"
+assert_eq "gh still committed, alone" "build(images): bump gh 1.0.0 -> 1.1.0|" "$(all_subjects)"
+body_has "- trivyignore: prune" "the failed section names the leg and prune"
+body_lacks "Stale Trivy exceptions" "no removal section"
+ign_restored "malformed stale file"
+done_case
+
+setup
+stale_file 'CVE-2026-0001\tusr/local/bin/tofu\n'
+FAKE_NUMSTAT_BAD=1 run gh trivyignore
+assert_rc "a failed staged-change assertion fails the leg" 1 "$RC"
+assert_eq "gh still committed, alone" "build(images): bump gh 1.0.0 -> 1.1.0|" "$(all_subjects)"
+body_has "- trivyignore: prune" "the failed section names the leg and prune (assertion)"
+ign_restored "staged-change assertion"
+done_case
+
+setup
+stale_file 'CVE-2026-0001\tusr/local/bin/tofu\n'
+fake_yq
+run gh trivyignore
+assert_rc "a refused check fails the leg" 1 "$RC"
+assert_eq "gh still committed, alone" "build(images): bump gh 1.0.0 -> 1.1.0|" "$(all_subjects)"
+body_has "- trivyignore: prune check" "the failed section names the leg and prune check"
+ign_restored "refused check"
+done_case
+
+setup
+stale_file 'CVE-2026-0001\tusr/local/bin/tofu\n'
+FAKE_PRUNE_COMMIT_FAIL=1 run gh trivyignore
+assert_rc "a failed commit fails the leg" 1 "$RC"
+assert_eq "gh still committed, alone" "build(images): bump gh 1.0.0 -> 1.1.0|" "$(all_subjects)"
+body_has "- trivyignore: commit" "the failed section names the leg and commit"
+ign_restored "failed commit"
+done_case
+
+# a failed leg alone moves nothing: no PR
+setup
+stale_file 'not a valid line\n'
+run trivyignore
+assert_rc "a failed leg alone ends red" 1 "$RC"
+nothing_pushed "failed leg alone"
+done_case
+
+# no environment variable swaps the prune script, and TRIVY_STALE_FILE is the only TRIVY_ one
+setup
+stale_file 'CVE-2026-0001\tusr/local/bin/tofu\n'
+TRIVY_PRUNE_SCRIPT=/bin/false run trivyignore
+assert_rc "a TRIVY_PRUNE_SCRIPT variable is ignored" 0 "$RC"
+assert_eq "the removal still ran" "$REMOVAL|" "$(all_subjects)"
+done_case
+assert_eq "the script reads no TRIVY_ variable but TRIVY_STALE_FILE" "TRIVY_STALE_FILE" "$(grep -oE 'TRIVY_[A-Z_]+' "$SCRIPT" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+assert_eq "the prune script is the fixed path next to it" "1" "$(grep -c 'prune="\$root/.github/scripts/trivy-prune.sh"' "$SCRIPT")"
+assert_eq "ALL_TOOLS ends with trivyignore" "trivyignore" "$(sed -n 's/^ALL_TOOLS=(.* \([a-z]*\))$/\1/p' "$SCRIPT")"
+
 # --- the workflow's shape --------------------------------------------------------------------------------------------------
 assert_eq "no strategy" "null" "$(yq '.jobs.bump.strategy' "$WORKFLOW")"
 assert_eq "no matrix anywhere" "0" "$(grep -c 'matrix' "$WORKFLOW" || true)"
@@ -600,5 +767,16 @@ assert_eq "the script runs with no argument" "bash .github/scripts/bump-binaries
 assert_eq "COSIGN_OUTCOME is the cosign step's outcome" '${{ steps.cosign.outcome }}' "$(yq "$last.env.COSIGN_OUTCOME" "$WORKFLOW")"
 assert_eq "COSIGN_BIN is under the runner's temp directory" '${{ runner.temp }}/cosign-bin/cosign' "$(yq "$last.env.COSIGN_BIN" "$WORKFLOW")"
 assert_eq "no TOOL env" "null" "$(yq "$last.env.TOOL" "$WORKFLOW")"
+
+assert_eq "the job's GITHUB_TOKEN reads contents and actions only" '{"actions":"read","contents":"read"}' "$(yq -o=json -I=0 '.jobs.bump.permissions | sort_keys(.)' "$WORKFLOW")"
+assert_eq "the fetch step's token is the job's github.token" '${{ github.token }}' "$(yq '.jobs.bump.steps[] | select(.id == "trivy-stale") | .env.GH_TOKEN' "$WORKFLOW")"
+assert_eq "the fetch step runs the script into the fixed directory" 'bash .github/scripts/trivy-stale-fetch.sh "$RUNNER_TEMP/trivy-stale-in"' "$(yq '.jobs.bump.steps[] | select(.id == "trivy-stale") | .run' "$WORKFLOW")"
+assert_eq "the fetch step continues on error, so a local failure leaves the tool legs running" "true" "$(yq '.jobs.bump.steps[] | select(.id == "trivy-stale") | .["continue-on-error"]' "$WORKFLOW")"
+assert_eq "the fetch step has no if" "null" "$(yq '.jobs.bump.steps[] | select(.id == "trivy-stale") | .if' "$WORKFLOW")"
+assert_eq "the fetch step is before the cosign install" "true" "$(yq '.jobs.bump.steps | to_entries | (([.[] | select(.value.id == "trivy-stale") | .key] | .[0]) < ([.[] | select(.value.id == "cosign") | .key] | .[0]))' "$WORKFLOW")"
+assert_eq "github.token appears once, in the fetch step" "1" "$(grep -c 'github\.token' "$WORKFLOW")"
+assert_eq "the App token keeps its two permissions" "write write 2" "$(yq '.jobs.bump.steps[] | select(.id == "app-token") | .with | ([.["permission-contents"], .["permission-pull-requests"]] | join(" ")) + " " + ([keys | .[] | select(test("^permission-"))] | length | tostring)' "$WORKFLOW")"
+assert_eq "TRIVY_STALE_FILE is the fetch directory's fixed stale.tsv" '${{ runner.temp }}/trivy-stale-in/stale.tsv' "$(yq "$last.env.TRIVY_STALE_FILE" "$WORKFLOW")"
+assert_eq "no inline expression reaches a run line" "0" "$(yq '[.jobs.bump.steps[] | .run // "" | select(test("\\$\\{\\{"))] | length' "$WORKFLOW")"
 
 summary

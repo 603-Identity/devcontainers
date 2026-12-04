@@ -1,10 +1,13 @@
 name: Trivy daily scan
 
 # Daily scan of the five PUBLISHED images (docs/trivy-renewal.md, Early warning): it pulls them by
-# digest, builds nothing, scans library packages with the build gate's Trivy image, severity settings
-# and .trivyignore.yaml, and opens or updates one issue per vulnerability id it finds. It is NOT a
-# required check: do not add "Trivy daily scan (not required)" to the main-required-checks ruleset or
-# to .ai/project.yml's required checks.
+# digest and builds nothing. It scans each image with the build gate's Trivy image, severity settings
+# and .trivyignore.yaml (library packages), and opens or updates one issue per vulnerability id it
+# finds. It scans each image a second time with no ignore file, reports each .trivyignore.yaml entry
+# that matches no finding as stale (one issue per entry, and the list as the `trivy-stale` artifact for
+# the weekly bump, bump-binaries.yml), and closes its own issues once their finding or entry is gone.
+# It is NOT a required check: do not add "Trivy daily scan (not required)" to the
+# main-required-checks ruleset or to .ai/project.yml's required checks.
 #
 # It lives in its own workflow, not in build.yml, so its red run never changes the conclusion of a
 # build.yml run: .github/scripts/last-publish-sha.sh and tools/live-verify.sh select build.yml runs
@@ -44,9 +47,17 @@ jobs:
           bash .github/scripts/trivy-daily.sh resolve "$d/refs.tsv"
           bash .github/scripts/trivy-daily.sh scan "$d/refs.tsv" "$d"
           bash .github/scripts/trivy-daily.sh parse "$d/refs.tsv" "$d" "$d/findings.tsv" "$d/summary.tsv"
-      - name: File the findings as issues
+          bash .github/scripts/trivy-daily.sh stale "$d/refs.tsv" "$d" .trivyignore.yaml "$d/stale.tsv"
+      - name: Upload the stale exception list
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trivy-stale
+          path: ${{ runner.temp }}/trivy-daily/stale.tsv
+          retention-days: 14
+          if-no-files-found: error
+      - name: File the findings and stale exceptions as issues
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           d="$RUNNER_TEMP/trivy-daily"
-          bash .github/scripts/trivy-daily.sh file "$d/findings.tsv" "$d/summary.tsv"
+          bash .github/scripts/trivy-daily.sh file "$d/findings.tsv" "$d/summary.tsv" "$d/stale.tsv"

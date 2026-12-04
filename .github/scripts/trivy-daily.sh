@@ -2,18 +2,26 @@
 # Daily Trivy scan of the five PUBLISHED images (trivy-daily.yml): finds what the build gate in
 # build-and-test.sh would report against the images published now, restricted to library packages
 # (pinned binaries and language packages), and files one issue per vulnerability id, or updates the
-# open one, so the maintainer has the finding before a PR is blocked (docs/trivy-renewal.md).
+# open one, so the maintainer has the finding before a PR is blocked (docs/trivy-renewal.md). A second
+# scan of each image with no ignore file finds the .trivyignore.yaml entries that match no finding
+# (stale), which get one issue each and are listed for the weekly bump to remove. The job closes its
+# own per-CVE and stale-exception issues once their finding or entry is gone.
 #
 # Usage: bash .github/scripts/trivy-daily.sh SUBCOMMAND ARGS
 #
 #   resolve OUT                          newest numeric tag and digest of each published image;
 #                                        one `flavor<TAB>reference` line per image written to OUT
 #   scan REFS SCANDIR                    pull each reference by digest, scan it with the pinned Trivy
-#                                        image and .trivyignore.yaml, one scan-<flavor>.txt in SCANDIR
+#                                        image twice: with .trivyignore.yaml (scan-<flavor>.txt) and with
+#                                        no ignore file (noignore-<flavor>.txt), both in SCANDIR
 #   parse REFS SCANDIR FINDINGS SUMMARY  check every scan record, write the FINDINGS and SUMMARY files
-#   file FINDINGS SUMMARY                open or update one issue per vulnerability id (needs
-#                                        GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID; writes the step
-#                                        summary to GITHUB_STEP_SUMMARY)
+#   stale REFS SCANDIR IGNOREFILE STALE check every noignore-<flavor>.txt, write to STALE one line
+#                                        per `vulnerabilities` entry of IGNOREFILE that matches no
+#                                        finding in any flavor (id, then each path, tab-separated)
+#   file FINDINGS SUMMARY STALE          open or update one issue per vulnerability id and one per stale
+#                                        entry, close this job's own issues whose finding or entry is
+#                                        gone (needs GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID; writes
+#                                        the step summary to GITHUB_STEP_SUMMARY)
 #
 # Exit status: 0 success; 2 usage error (argument count, unknown subcommand, a missing input file);
 # 1 any other failure, with one fixed plain-text reason on stderr.
@@ -21,7 +29,7 @@
 # No subcommand writes a scan-derived or API-derived value to stdout, stderr, GITHUB_ENV, GITHUB_PATH
 # or GITHUB_OUTPUT: such values go only to the intermediate files, the step summary file and the API
 # request bodies, and the output of every child process goes to a file, so none can form a workflow
-# command in the job log. Text read from an issue or a comment is compared, never copied.
+# command in the job log. Text read from an issue, a title or a comment is compared, never copied.
 set -Eeuo pipefail
 export LC_ALL=C
 
@@ -31,6 +39,10 @@ TRIVY="aquasec/trivy:0.74.0@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9
 # The same template as trivy-evidence.sh: one tab-separated line per vulnerability and per secret.
 # shellcheck disable=SC2016 # a Go template: its $t is Trivy's, not the shell's
 TEMPLATE='{{range .}}{{$t := .Target}}{{range .Vulnerabilities}}vuln{{"\t"}}{{.VulnerabilityID}}{{"\t"}}{{.PkgName}}{{"\t"}}{{.InstalledVersion}}{{"\t"}}{{.FixedVersion}}{{"\t"}}{{if .PkgPath}}{{.PkgPath}}{{else}}{{$t}}{{end}}{{"\n"}}{{end}}{{range .Secrets}}secret{{"\t"}}{{.RuleID}}{{"\t"}}{{$t}}{{"\n"}}{{end}}{{end}}'
+
+# The no-ignore scan's template: `vuln`, the id, the result Target and the PkgPath (`-` when empty).
+# shellcheck disable=SC2016 # a Go template: its $t is Trivy's, not the shell's
+TEMPLATE_ALL='{{range .}}{{$t := .Target}}{{range .Vulnerabilities}}vuln{{"\t"}}{{.VulnerabilityID}}{{"\t"}}{{$t}}{{"\t"}}{{if .PkgPath}}{{.PkgPath}}{{else}}-{{end}}{{"\n"}}{{end}}{{end}}'
 
 KEEP='[^A-Za-z0-9 ._:/@+~,=()-]'   # a scan field keeps these; every other character becomes `?`
 KEEPQ='[^A-Za-z0-9 ._:/@+~,=()?-]' # what a re-validated field may hold (the keep set plus `?`)
@@ -90,8 +102,13 @@ case $cmd in
     [ -f "$1" ] || usage_error "REFS is not a file"
     [ -d "$2" ] || usage_error "SCANDIR is not a directory"
     [ -d "$(dirname -- "$3")" ] && [ -d "$(dirname -- "$4")" ] || usage_error "the directory of an output does not exist" ;;
-  file) [ "$#" -eq 2 ] || usage_error "file takes FINDINGS and SUMMARY"
-    [ -f "$1" ] && [ -f "$2" ] || usage_error "FINDINGS and SUMMARY must be files" ;;
+  stale) [ "$#" -eq 4 ] || usage_error "stale takes REFS, SCANDIR, IGNOREFILE and STALE"
+    [ -f "$1" ] || usage_error "REFS is not a file"
+    [ -d "$2" ] || usage_error "SCANDIR is not a directory"
+    [ -f "$3" ] || usage_error "IGNOREFILE is not a file"
+    [ -d "$(dirname -- "$4")" ] || usage_error "the directory of STALE does not exist" ;;
+  file) [ "$#" -eq 3 ] || usage_error "file takes FINDINGS, SUMMARY and STALE"
+    [ -f "$1" ] && [ -f "$2" ] && [ -f "$3" ] || usage_error "FINDINGS, SUMMARY and STALE must be files" ;;
   *) usage_error "unknown subcommand" ;;
 esac
 tmp=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/trivy-daily.XXXXXX")
@@ -170,6 +187,11 @@ do_scan() {
       --ignore-unfixed --ignorefile /scan/.trivyignore.yaml --pkg-types library \
       --format template --template "$TEMPLATE" >"$scandir/scan-$flavor.txt" 2>>"$tmp/err.log" \
       || { rm -f -- "$tar"; die "a Trivy run failed"; }
+    # the second pass: no ignore file, the build gate's flags and no --pkg-types restriction
+    docker run --rm -v devc-trivy-cache:/root/.cache/trivy -v "$tar:/scan/image.tar:ro" \
+      "$TRIVY" image --input /scan/image.tar --quiet --scanners vuln --severity HIGH,CRITICAL \
+      --ignore-unfixed --format template --template "$TEMPLATE_ALL" >"$scandir/noignore-$flavor.txt" 2>>"$tmp/err.log" \
+      || { rm -f -- "$tar"; die "a Trivy run failed"; }
     rm -f -- "$tar"
     docker rmi "$ref" >/dev/null 2>>"$tmp/err.log"
   done
@@ -221,6 +243,93 @@ do_parse() {
   sort -u "$tmp/findings.out" >"$tmp/findings.sorted"
   mv -f -- "$tmp/findings.sorted" "$findings"
   mv -f -- "$tmp/summary.out" "$summary"
+}
+
+# --- stale ---------------------------------------------------------------------------------------
+# entry_ok <id> <path>...: succeeds when an id and its paths can be judged and filed: an id of the
+# right shape, at least one path, and every path non-empty, short, in the keep set, with no glob
+# character, comma or tab.
+entry_ok() {
+  local id=$1 p
+  shift
+  [ "${#id}" -le 64 ] && [[ $id =~ $ID_RE ]] || return 1
+  [ "$#" -ge 1 ] || return 1
+  for p in "$@"; do
+    [ -n "$p" ] && [ "${#p}" -le "$MAX_FIELD" ] || return 1
+    case $p in
+      *'*'* | *'?'* | *'['* | *'{'* | *,* | *$'\t'*) return 1 ;;
+    esac
+    # shellcheck disable=SC2254 # KEEP is a bracket pattern on purpose
+    case $p in *$KEEP*) return 1 ;; esac
+  done
+  return 0
+}
+
+do_stale() {
+  local refs=$1 scandir=$2 ignore=$3 stale=$4
+  local i flavor file line c f bad kind rootkind entries p matched skipped=0 id
+  local -A found=() seen=()
+  local -a paths=()
+  read_refs "$refs"
+  for i in "${!RFL[@]}"; do
+    flavor=${RFL[i]}
+    file="$scandir/noignore-$flavor.txt"
+    [ -f "$file" ] || die "a no-ignore scan output file is missing"
+    while IFS= read -r line || [ -n "$line" ]; do
+      [ -n "${line//[$' \t']/}" ] || continue
+      split_tabs "$line"
+      [ "${F[0]}" = vuln ] || die "a no-ignore record has an unknown type"
+      [ "${#F[@]}" -eq 4 ] || die "a no-ignore record has the wrong number of fields"
+      for ((c = 1; c < 4; c++)); do
+        f=${F[c]}
+        [ -n "$f" ] || die "a no-ignore record has an empty field"
+        [ "${#f}" -le "$MAX_FIELD" ] || die "a no-ignore record has an over-long field"
+        case $f in *[][{}]*) die "a no-ignore record has a structure character in a field" ;; esac
+      done
+      [ "${#F[1]}" -le 64 ] && [[ ${F[1]} =~ $ID_RE ]] || die "a no-ignore record has a malformed vulnerability id"
+      for ((c = 1; c < 4; c++)); do F[c]=${F[c]//$KEEP/?}; done
+      found["${F[1]}"$'\t'"${F[2]#/}"]=1
+      [ "${F[3]}" = - ] || found["${F[1]}"$'\t'"${F[3]#/}"]=1
+    done <"$file"
+  done
+
+  # the ignore file: no anchors, aliases or merge keys; `vulnerabilities` a list or null (or absent)
+  bad=$(yq -r '[.. | select(anchor != "" or tag == "!!merge" or kind == "alias")] | length' "$ignore" 2>>"$tmp/err.log") \
+    || die "yq could not read the ignore file"
+  [ "$bad" = 0 ] || die "the ignore file uses YAML anchors, aliases or merge keys"
+  rootkind=$(yq -r 'tag' "$ignore" 2>>"$tmp/err.log") || die "yq could not read the ignore file"
+  [ "$rootkind" = '!!map' ] || die "the ignore file is not a mapping"
+  kind=$(yq -r '.vulnerabilities | tag' "$ignore" 2>>"$tmp/err.log") || die "yq could not read the ignore file"
+  case $kind in
+    '!!seq' | '!!null') ;;
+    *) die "vulnerabilities in the ignore file is neither a list nor empty" ;;
+  esac
+  # one line per entry: id and paths, tab-separated (@tsv escapes a tab, a newline or a backslash, which
+  # the keep set then refuses), or SKIP for an entry that is not an object with a string id and a
+  # non-empty list of string paths
+  entries=$(yq -o=json '.vulnerabilities // []' "$ignore" 2>>"$tmp/err.log" \
+    | jq -r '.[] | if (type == "object") and ((.id | type) == "string") and ((.paths | type) == "array") and ((.paths | length) > 0) and (all(.paths[]; type == "string")) then ([.id] + .paths | @tsv) else "SKIP" end' 2>>"$tmp/err.log") \
+    || die "the ignore file could not be read"
+  : >"$tmp/stale.out"
+  if [ -n "$entries" ]; then
+    while IFS= read -r line; do
+      if [ "$line" = SKIP ]; then skipped=$((skipped + 1)); continue; fi
+      split_tabs "$line"
+      id=${F[0]}
+      paths=("${F[@]:1}")
+      if ! entry_ok "$id" "${paths[@]}"; then skipped=$((skipped + 1)); continue; fi
+      matched=0
+      for p in "${paths[@]}"; do
+        if [ -n "${found[$id$'\t'$p]+x}" ]; then matched=1; fi
+      done
+      [ "$matched" -eq 0 ] || continue
+      [ -z "${seen[$line]+x}" ] || continue
+      seen[$line]=1
+      printf '%s\n' "$line" >>"$tmp/stale.out"
+    done <<<"$entries"
+  fi
+  mv -f -- "$tmp/stale.out" "$stale"
+  printf '### Stale exception check\n\n- entries not judged: %s\n\n' "$skipped" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
 }
 
 # --- file ----------------------------------------------------------------------------------------
@@ -436,11 +545,24 @@ text_matches() {
 
 gh_get() { gh api "$@" 2>>"$tmp/err.log"; }
 
+run_line() { printf 'Run: %s https://github.com/%s/actions/runs/%s\n' "$GITHUB_RUN_ID" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"; }
+
+# close_issue <number> <comment text>: one fixed comment naming the run, then close as completed
+close_issue() {
+  { printf '%s\n\n' "$2"; run_line; } >"$tmp/close.md"
+  jq -n --rawfile body "$tmp/close.md" '{body: $body}' >"$tmp/req.json"
+  gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$1/comments" --input - <"$tmp/req.json" >"$tmp/resp.json" 2>>"$tmp/err.log"
+  jq -n '{state: "closed", state_reason: "completed"}' >"$tmp/req.json"
+  gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/$1" --input - <"$tmp/req.json" >"$tmp/resp.json" 2>>"$tmp/err.log"
+  printf -- '- #%s\n' "$1" >>"$tmp/closed.lines"
+}
+
 do_file() {
-  local findings=$1 summary=$2 line c f id flavor n
-  local -a ids=() sec_flavors=() sec_rules=()
+  local findings=$1 summary=$2 stalefile=$3 line c f id flavor n
+  local -a ids=() sec_flavors=() sec_rules=() stale_lines=() bot_issues=()
+  local -A sum_refs=() found_ids=() want_titles=() bot_titles=()
   local nfind=0 nsec=0 opened_n out
-  # 1. validate every line of both files before any gh call
+  # 1. validate every line of the three files before any gh call
   while IFS= read -r line || [ -n "$line" ]; do
     split_tabs "$line"
     [ "${#F[@]}" -eq 7 ] || die "a findings line has the wrong number of fields"
@@ -448,6 +570,7 @@ do_file() {
     [ "${#F[0]}" -le 64 ] && [[ ${F[0]} =~ $ID_RE ]] || die "a findings line has a malformed vulnerability id"
     is_flavor "${F[1]}" || die "a findings line names an unknown flavor"
     [[ ${F[2]} =~ $REF_RE ]] && [ "${BASH_REMATCH[1]}" = "${F[1]}" ] || die "a findings line has a bad image reference"
+    found_ids[${F[0]}]=1
     nfind=$((nfind + 1))
   done <"$findings"
   : >"$tmp/summary.lines"
@@ -461,6 +584,7 @@ do_file() {
     is_flavor "${F[0]}" || die "a summary line names an unknown flavor"
     [[ ${F[1]} =~ $REF_RE ]] && [ "${BASH_REMATCH[1]}" = "${F[0]}" ] || die "a summary line has a bad image reference"
     [[ ${F[2]} =~ ^[0-9]{1,6}$ ]] || die "a summary line has a bad count"
+    sum_refs[${F[0]}]=${F[1]}
     if [ "${F[3]}" != - ]; then
       sec_flavors+=("${F[0]}")
       sec_rules+=("${F[3]}")
@@ -468,15 +592,24 @@ do_file() {
     fi
     printf -- '- %s%s%s: %s%s%s, %s vulnerabilities\n' "$BT" "${F[0]}" "$BT" "$BT" "${F[1]}" "$BT" "${F[2]}" >>"$tmp/summary.lines"
   done <"$summary"
+  while IFS= read -r line || [ -n "$line" ]; do
+    split_tabs "$line"
+    [ "${#F[@]}" -ge 2 ] || die "a stale line has the wrong number of fields"
+    entry_ok "${F[0]}" "${F[@]:1}" || die "a stale line has a malformed id or path"
+    stale_lines+=("$line")
+  done <"$stalefile"
   [ "${GITHUB_REPOSITORY-}" = "$THIS_REPO" ] || die "GITHUB_REPOSITORY is not this repository"
   [[ ${GITHUB_RUN_ID-} =~ ^[0-9]{1,20}$ ]] || die "GITHUB_RUN_ID is not a number"
 
-  # 2. file one issue per vulnerability id
+  # 2. the open issues are read on every run; then one issue per vulnerability id
   : >"$tmp/results.lines"
+  : >"$tmp/closed.lines"
   if [ "$nfind" -gt 0 ]; then
     mapfile -t ids < <(cut -f1 "$findings" | sort -u)
     prefetch_upstream "$findings"
-    gh_get "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" --paginate >"$tmp/issues.json"
+  fi
+  gh_get "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" --paginate >"$tmp/issues.json"
+  if [ "$nfind" -gt 0 ]; then
     for id in "${ids[@]}"; do
       awk -F'\t' -v id="$id" '$1 == id' "$findings" >"$tmp/rows.tsv"
       render "$id" "$tmp/rows.tsv"
@@ -508,12 +641,85 @@ do_file() {
     done
   fi
 
+  # 2b. the bot's own open issues, by number and title (a title is compared, never copied; @tsv keeps
+  # one issue to one line)
+  jq -s -r --arg b "$BOT_LOGIN" \
+    '.[][] | select(.pull_request == null) | select(.user.login == $b and .user.type == "Bot") | [.number, (.title // "")] | @tsv' \
+    "$tmp/issues.json" >"$tmp/bot-issues.tsv" 2>>"$tmp/err.log"
+  mapfile -t bot_issues <"$tmp/bot-issues.tsv"
+  for line in "${bot_issues[@]}"; do
+    n=${line%%$'\t'*}
+    [[ $n =~ ^[0-9]+$ ]] || die "the issue listing holds a malformed number"
+    bot_titles[${line#*$'\t'}]=1
+  done
+
+  # 2c. one issue per stale entry, titled with a hash of its stale line
+  local key stitle sid
+  for line in "${stale_lines[@]}"; do
+    split_tabs "$line"
+    sid=${F[0]}
+    key=$(printf '%s' "$line" | sha256sum)
+    key=${key:0:16}
+    stitle="Trivy daily scan: stale exception ${sid} (${key})"
+    [ -z "${want_titles[$stitle]+x}" ] || continue
+    want_titles[$stitle]=1
+    [ -z "${bot_titles[$stitle]+x}" ] || continue
+    {
+      printf 'Stale exception: %s%s%s\n\n' "$BT" "$sid" "$BT"
+      printf 'Paths:\n'
+      for ((c = 1; c < ${#F[@]}; c++)); do printf -- '- %s%s%s\n' "$BT" "${F[c]}" "$BT"; done
+      printf 'End of paths.\n\n'
+      for flavor in "${FLAVORS[@]}"; do
+        [ -z "${sum_refs[$flavor]+x}" ] || printf 'Image: %s%s%s %s%s%s\n' "$BT" "$flavor" "$BT" "$BT" "${sum_refs[$flavor]}" "$BT"
+      done
+      printf '\nA later weekly bump PR removes this entry from .trivyignore.yaml.\n\n'
+      run_line
+    } >"$tmp/body.md"
+    jq -n --arg title "$stitle" --rawfile body "$tmp/body.md" '{title: $title, body: $body}' >"$tmp/req.json"
+    gh api --method POST "repos/$GITHUB_REPOSITORY/issues" --input - <"$tmp/req.json" >"$tmp/resp.json" 2>>"$tmp/err.log"
+    opened_n=$(jq -r '.number' "$tmp/resp.json" 2>>"$tmp/err.log")
+    [[ $opened_n =~ ^[0-9]+$ ]] || die "the issues API returned no issue number"
+    printf -- '- stale exception %s%s%s: issue #%s, opened\n' "$BT" "$sid" "$BT" "$opened_n" >>"$tmp/results.lines"
+  done
+
+  # 2d. close this job's own issues whose finding is no longer reported or whose entry is no longer stale
+  local cid pre='Trivy daily scan: '
+  for line in "${bot_issues[@]}"; do
+    n=${line%%$'\t'*}
+    title=${line#*$'\t'}
+    if [[ $title == "$pre"*' in the published images' ]]; then
+      cid=${title#"$pre"}
+      cid=${cid%' in the published images'}
+      if [ "${#cid}" -le 64 ] && [[ $cid =~ $ID_RE ]] && [ -z "${found_ids[$cid]+x}" ]; then
+        close_issue "$n" "The daily scan of the published images no longer reports this vulnerability id. Closing."
+      fi
+    elif [[ $title =~ ^Trivy\ daily\ scan:\ stale\ exception\ (.+)\ \(([0-9a-f]{16})\)$ ]]; then
+      cid=${BASH_REMATCH[1]}
+      if [ "${#cid}" -le 64 ] && [[ $cid =~ $ID_RE ]] && [ -z "${want_titles[$title]+x}" ]; then
+        close_issue "$n" "The daily scan no longer reports this exception as stale. Closing."
+      fi
+    fi
+  done
+
   # 3. the step summary, then fail on any secret record
   {
     printf '## Trivy daily scan\n\n### Scanned\n\n'
     cat "$tmp/summary.lines"
     printf '\n### Issues\n\n'
     if [ -s "$tmp/results.lines" ]; then cat "$tmp/results.lines"; else printf -- '- none\n'; fi
+    printf '\n### Stale exceptions\n\n'
+    if [ "${#stale_lines[@]}" -eq 0 ]; then
+      printf -- '- none\n'
+    else
+      for line in "${stale_lines[@]}"; do
+        split_tabs "$line"
+        printf -- '- %s%s%s: paths' "$BT" "${F[0]}" "$BT"
+        for ((c = 1; c < ${#F[@]}; c++)); do printf ' %s%s%s' "$BT" "${F[c]}" "$BT"; done
+        printf '\n'
+      done
+    fi
+    printf '\n### Closed issues\n\n'
+    if [ -s "$tmp/closed.lines" ]; then cat "$tmp/closed.lines"; else printf -- '- none\n'; fi
     if [ "$nsec" -gt 0 ]; then
       printf '\n### Secret records\n\n'
       for n in "${!sec_flavors[@]}"; do
@@ -531,5 +737,6 @@ case $cmd in
   resolve) do_resolve "$1" ;;
   scan) do_scan "$1" "$2" ;;
   parse) do_parse "$1" "$2" "$3" "$4" ;;
-  file) do_file "$1" "$2" ;;
+  stale) do_stale "$1" "$2" "$3" "$4" ;;
+  file) do_file "$1" "$2" "$3" ;;
 esac
