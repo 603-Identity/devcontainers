@@ -111,8 +111,8 @@ COPY --chmod=0644 files/secret-scan/org.toml /usr/local/share/devc/secret-scan/o
 # 3.14); uv downloads one only when neither satisfies the request (another minor, or an
 # exact patch other than the pinned one). uv prefers interpreters it manages, so one
 # already installed in the home volume is used ahead of the image's.
-ARG UV_VERSION=0.13.12
-ARG UV_SHA256=0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee
+ARG UV_VERSION=0.13.13
+ARG UV_SHA256=f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
 RUN curl -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" \
         -o /tmp/uv.tar.gz \
     && echo "${UV_SHA256}  /tmp/uv.tar.gz" | sha256sum -c - \
