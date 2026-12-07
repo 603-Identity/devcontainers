@@ -89,8 +89,8 @@ RUN curl -fsSL "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}
 # (signer: betterleaks/betterleaks release.yml at refs/tags/v<version>, issuer
 # https://token.actions.githubusercontent.com) before taking it.
 # /usr/local/bin/betterleaks is an absolute path on purpose: ~/.local/bin leads PATH.
-ARG BETTERLEAKS_VERSION=2.0.0-rc.16
-ARG BETTERLEAKS_SHA256=13ee803f2e3ce33708937ac8e881979a1c4b935c8fec919c681ef380f429d3bd
+ARG BETTERLEAKS_VERSION=2.0.0-rc.18
+ARG BETTERLEAKS_SHA256=483db4e31b775db2ba4e08a41d3488ac3ccd4cf5d311b697a19b8d08e05c5015
 RUN curl -fsSL "https://github.com/betterleaks/betterleaks/releases/download/v${BETTERLEAKS_VERSION}/betterleaks_${BETTERLEAKS_VERSION}_linux_x64.tar.gz" \
         -o /tmp/betterleaks.tar.gz \
     && echo "${BETTERLEAKS_SHA256}  /tmp/betterleaks.tar.gz" | sha256sum -c - \
