@@ -62,8 +62,8 @@ RUN apt-get update \
 
 # --- gh CLI, from the release tarball rather than the apt repo so the version is
 # pinned and checksum-verified like every other binary here.
-ARG GH_VERSION=2.106.0
-ARG GH_SHA256=a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033
+ARG GH_VERSION=2.106.1
+ARG GH_SHA256=1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
 RUN curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" \
         -o /tmp/gh.tar.gz \
     && echo "${GH_SHA256}  /tmp/gh.tar.gz" | sha256sum -c - \
@@ -89,8 +89,8 @@ RUN curl -fsSL "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}
 # (signer: betterleaks/betterleaks release.yml at refs/tags/v<version>, issuer
 # https://token.actions.githubusercontent.com) before taking it.
 # /usr/local/bin/betterleaks is an absolute path on purpose: ~/.local/bin leads PATH.
-ARG BETTERLEAKS_VERSION=2.0.0-rc.16
-ARG BETTERLEAKS_SHA256=13ee803f2e3ce33708937ac8e881979a1c4b935c8fec919c681ef380f429d3bd
+ARG BETTERLEAKS_VERSION=2.0.0-rc.18
+ARG BETTERLEAKS_SHA256=483db4e31b775db2ba4e08a41d3488ac3ccd4cf5d311b697a19b8d08e05c5015
 RUN curl -fsSL "https://github.com/betterleaks/betterleaks/releases/download/v${BETTERLEAKS_VERSION}/betterleaks_${BETTERLEAKS_VERSION}_linux_x64.tar.gz" \
         -o /tmp/betterleaks.tar.gz \
     && echo "${BETTERLEAKS_SHA256}  /tmp/betterleaks.tar.gz" | sha256sum -c - \
@@ -111,8 +111,8 @@ COPY --chmod=0644 files/secret-scan/org.toml /usr/local/share/devc/secret-scan/o
 # 3.14); uv downloads one only when neither satisfies the request (another minor, or an
 # exact patch other than the pinned one). uv prefers interpreters it manages, so one
 # already installed in the home volume is used ahead of the image's.
-ARG UV_VERSION=0.13.12
-ARG UV_SHA256=0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee
+ARG UV_VERSION=0.13.13
+ARG UV_SHA256=f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
 RUN curl -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" \
         -o /tmp/uv.tar.gz \
     && echo "${UV_SHA256}  /tmp/uv.tar.gz" | sha256sum -c - \

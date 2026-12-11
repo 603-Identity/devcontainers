@@ -51,18 +51,6 @@ vulnerabilities:
     paths: ["usr/local/bin/tofu"]
     statement: "HIGH or CRITICAL in golang.org/x/net/html's parser (addText/fosterParent); golang.org/x/net v0.57.0 is in upstream tofu 1.13.9; no fixed release. The binary has no html.Parse, html.(*parser) or html.fosterParent symbol: no x/net/html package is linked at all (#496)."
     expired_at: 2026-12-17
-  - id: CVE-2026-97054
-    paths: ["usr/local/bin/yq"]
-    statement: "HIGH in the Go standard library net/http (MaxBytesReader handling), go1.27.3, in upstream yq 4.54.3; no yq release is built with Go 1.27.4 or later, and rebuilding it would give up the checksum pin. The pinned binary has none of the symbols net/http.MaxBytesReader, net/http.(*maxBytesReader).Read, net/http.(*conn).serve or net/http.(*Server).Serve, while the controls runtime.main and main.main are present; yq runs no HTTP server (#625)."
-    expired_at: 2026-12-17
-  - id: CVE-2026-97054
-    paths: ["usr/local/bin/tofu"]
-    statement: "HIGH in the Go standard library net/http (MaxBytesReader handling), go1.27.3, compiled into upstream tofu 1.13.9, the latest release; no fixed upstream release (fixed in Go 1.26.11 and 1.27.4). tofu does make network calls and its binary carries the net/http server symbols, so no reachability claim is made (#625)."
-    expired_at: 2026-12-17
-  - id: CVE-2026-97054
-    paths: ["usr/local/bin/tflint"]
-    statement: "HIGH in the Go standard library net/http (MaxBytesReader handling), go1.26.10, in upstream tflint 0.66.0, the latest release; no fixed upstream release (fixed in Go 1.26.11 and 1.27.4). The pinned binary has none of the symbols net/http.MaxBytesReader, net/http.(*maxBytesReader).Read, net/http.(*conn).serve or net/http.(*Server).Serve, while the controls runtime.main and main.main are present; tflint runs no HTTP server (#625)."
-    expired_at: 2026-12-17
   - id: CVE-2026-140230
     paths: ["usr/local/lib/node_modules/npm/node_modules/tar/package.json"]
     statement: "HIGH in tar 7.5.22 bundled in upstream npm 12.2.3, the newest npm release that accepts the NODE_VERSION pin, which declares tar ^7.5.22; no tar inside that range fixes this id (it is fixed only in tar 8), and that release bundles no fixed tar (npm/cli#10404)."
