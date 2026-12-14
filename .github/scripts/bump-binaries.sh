@@ -867,7 +867,7 @@ DEVC-D11 cites consumers running actions/setup-python at the image's version, so
 
 The daily no-ignore Trivy scan reported these \`.trivyignore.yaml\` entries as matching no finding. One commit, \`build(trivy): remove stale .trivyignore.yaml entries\`, removes them and nothing else."
     while IFS=$'\t' read -r rm_id rm_paths; do
-      [ "$rm_id" != unmatched ] || continue
+      [[ ! "$rm_id" =~ ^unmatched\ [0-9]+$ ]] || continue
       [ -n "$rm_id" ] || continue
       rm_line="- \`${rm_id}\`:"
       while IFS= read -r rm_path; do rm_line+=" \`${rm_path}\`"; done <<< "${rm_paths//$'\t'/$'\n'}"

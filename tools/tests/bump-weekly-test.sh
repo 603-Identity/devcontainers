@@ -641,6 +641,8 @@ assert_eq "one PR created" "1" "$(count_log '^gh pr create')"
 assert_eq "the title is unchanged" "build(images): bump pinned binaries (weekly $DATE)" "$(cat "$FAKE_TITLE")"
 body_has '### Stale Trivy exceptions removed' "the body has the removal section"
 body_has '- `CVE-2026-0002`: `usr/local/bin/tofu`' "the body names the removed entry"
+body_lacks '`unmatched' "the count line is not listed as an entry"
+assert_eq "the removal section holds one bullet" "1" "$(section Stale | grep -c '^- `')"
 body_has "differential Trivy gate" "the body names the gate as the safety net"
 body_has "revert that commit" "the body says reverting keeps the entries"
 body_lacks "Each checksum below" "no checksum sentence when no tool moved"
@@ -648,6 +650,17 @@ body_lacks '`images/` is a code_path' "the closing paragraph does not name image
 body_has '`.trivyignore.yaml` is a code_path' "the closing paragraph names .trivyignore.yaml as a code_path"
 body_lacks "release's notes" "no release-notes advice when no tool moved"
 body_lacks "Failed tools" "no failed section"
+done_case
+
+# a non-zero unmatched count: the report ends with `unmatched 1`, which is still not an entry
+setup
+stale_file 'CVE-2026-0002\tusr/local/bin/tofu\nCVE-2026-0003\tusr/local/bin/tofu\n'
+run trivyignore
+assert_rc "the leg ran with an unmatched line" 0 "$RC"
+assert_eq "one commit, the removal" "$REMOVAL|" "$(all_subjects)"
+body_has '- `CVE-2026-0002`: `usr/local/bin/tofu`' "the body names the removed entry"
+body_lacks '`unmatched' "the count line is not listed as an entry"
+assert_eq "the removal section holds one bullet" "1" "$(section Stale | grep -c '^- `')"
 done_case
 
 setup
