@@ -62,8 +62,8 @@ RUN apt-get update \
 
 # --- gh CLI, from the release tarball rather than the apt repo so the version is
 # pinned and checksum-verified like every other binary here.
-ARG GH_VERSION=2.106.1
-ARG GH_SHA256=1bbab1a7006c882dcfb729ea48dd592958b0a681b38da26692018f941955266d
+ARG GH_VERSION=2.107.0
+ARG GH_SHA256=3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270
 RUN curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz" \
         -o /tmp/gh.tar.gz \
     && echo "${GH_SHA256}  /tmp/gh.tar.gz" | sha256sum -c - \
@@ -73,8 +73,8 @@ RUN curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_$
 
 # --- yq (mikefarah v4, NOT the python `yq`, which has a different syntax). Required
 # by way-of-working >= v0.13.0's /way-of-working:resume (bin/schema-complete.sh).
-ARG YQ_VERSION=4.54.3
-ARG YQ_SHA256=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
+ARG YQ_VERSION=4.55.1
+ARG YQ_SHA256=6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9
 RUN curl -fsSL "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64" \
         -o /tmp/yq \
     && echo "${YQ_SHA256}  /tmp/yq" | sha256sum -c - \
@@ -89,8 +89,8 @@ RUN curl -fsSL "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}
 # (signer: betterleaks/betterleaks release.yml at refs/tags/v<version>, issuer
 # https://token.actions.githubusercontent.com) before taking it.
 # /usr/local/bin/betterleaks is an absolute path on purpose: ~/.local/bin leads PATH.
-ARG BETTERLEAKS_VERSION=2.0.0-rc.18
-ARG BETTERLEAKS_SHA256=483db4e31b775db2ba4e08a41d3488ac3ccd4cf5d311b697a19b8d08e05c5015
+ARG BETTERLEAKS_VERSION=2.0.0-rc.21
+ARG BETTERLEAKS_SHA256=ff956a057facaaedf2c7d44610925f7250337623dcdc78c24e9bf6a198563ddd
 RUN curl -fsSL "https://github.com/betterleaks/betterleaks/releases/download/v${BETTERLEAKS_VERSION}/betterleaks_${BETTERLEAKS_VERSION}_linux_x64.tar.gz" \
         -o /tmp/betterleaks.tar.gz \
     && echo "${BETTERLEAKS_SHA256}  /tmp/betterleaks.tar.gz" | sha256sum -c - \
@@ -111,8 +111,8 @@ COPY --chmod=0644 files/secret-scan/org.toml /usr/local/share/devc/secret-scan/o
 # 3.14); uv downloads one only when neither satisfies the request (another minor, or an
 # exact patch other than the pinned one). uv prefers interpreters it manages, so one
 # already installed in the home volume is used ahead of the image's.
-ARG UV_VERSION=0.13.13
-ARG UV_SHA256=f5721ccf97321af0b405ca7d615a830a332848e3dfb293bcd93e95c829ab37a9
+ARG UV_VERSION=0.13.15
+ARG UV_SHA256=0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab
 RUN curl -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz" \
         -o /tmp/uv.tar.gz \
     && echo "${UV_SHA256}  /tmp/uv.tar.gz" | sha256sum -c - \
@@ -133,9 +133,9 @@ RUN curl -fsSL "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/
 # /usr/local/bin precedes /usr/bin on PATH, so a bare `python3`/`python` (and an `env python3` shebang)
 # resolves to this one, unless an entry in ~/.local/bin, which leads PATH, shadows it. apt's scripts keep
 # their absolute /usr/bin/python3 shebangs and stay on 3.14.
-ARG PYTHON_VERSION=3.15.2
-ARG PYTHON_BUILD=20261201
-ARG PYTHON_SHA256=45b4e4173efa8ffffa57af181517e4d62fed031c26e6dcff7962b356a0e34e21
+ARG PYTHON_VERSION=3.15.3
+ARG PYTHON_BUILD=20261211
+ARG PYTHON_SHA256=9df18f1211e53504f276e17c4f5a4d833ab1a7d18dc33ca61d26cdfeb8d1ded1
 RUN curl -fsSL "https://github.com/astral-sh/python-build-standalone/releases/download/${PYTHON_BUILD}/cpython-${PYTHON_VERSION}%2B${PYTHON_BUILD}-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz" \
         -o /tmp/python.tar.gz \
     && echo "${PYTHON_SHA256}  /tmp/python.tar.gz" | sha256sum -c - \
