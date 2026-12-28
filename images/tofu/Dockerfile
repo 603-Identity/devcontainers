@@ -95,8 +95,8 @@ USER 0
 # the sha is resolved and shape-checked first rather than substituted inline. The final
 # grep is what ties the verified file to the pin: a valid signature on one copy of
 # SHA256SUMS says nothing about a sha taken from another.
-ARG TOFU_VERSION=1.13.11
-ARG TOFU_SHA256=3bbd03884e96daa05e11c94ae3d785ba4506d945993c636868eb9b847e3298ba
+ARG TOFU_VERSION=1.13.13
+ARG TOFU_SHA256=fd5382d25a14f19fd03c6190407bd1e940492b81cbf72c00a6d0743a0eba7068
 RUN curl -fsSL "https://github.com/opentofu/opentofu/releases/download/v${TOFU_VERSION}/tofu_${TOFU_VERSION}_linux_amd64.zip" \
         -o /tmp/tofu.zip \
     && echo "${TOFU_SHA256}  /tmp/tofu.zip" | sha256sum -c - \
